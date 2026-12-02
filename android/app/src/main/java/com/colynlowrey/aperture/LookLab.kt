@@ -18,6 +18,16 @@ import java.util.Random
 // stages the preview can't show (local contrast + grain).
 object LookLab {
 
+    // TEACHING NOTE -- phone readiness: memory. A 12MP photo is ~48MB as
+    // a bitmap; the old full-size `pixels` + `blurPixels` arrays added
+    // 96MB on top of the output and blur bitmaps (~240MB peak) -- right
+    // at Android's default ~256MB heap limit. We now:
+    //   1. CONSUME the source after the matrix draw (it's spent; frees
+    //      48MB before the blur exists)
+    //   2. process in row BANDS (~1M pixels, 8MB of buffers total)
+    // Peak drops to ~104MB, and the manifest adds largeHeap as insurance.
+    // Band order is still row-major, so the seeded grain pattern is
+    // byte-identical to the old full-array version.
     fun apply(source: Bitmap, recipe: LookRecipe): Bitmap {
         val w = source.width
         val h = source.height
@@ -30,6 +40,8 @@ object LookLab {
             colorFilter = ColorMatrixColorFilter(recipe.toColorMatrix())
         }
         canvas.drawBitmap(source, 0f, 0f, paint)
+        // Source consumed -- caller must not recycle it after this call.
+        source.recycle()
 
         if (recipe.grain <= 0f && recipe.local <= 0f) return bitmap
 
@@ -47,11 +59,10 @@ object LookLab {
             small.recycle()
         }
 
-        val pixels = IntArray(w * h)
-        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
-        val blurPixels = blurred?.let {
-            IntArray(w * h).also { arr -> it.getPixels(arr, 0, w, 0, 0, w, h) }
-        }
+        // ~1M pixels per band = ~4MB per buffer, whatever the photo size.
+        val bandRows = (1_048_576 / w).coerceAtLeast(1)
+        val pixels = IntArray(bandRows * w)
+        val blurPixels = if (blurred != null) IntArray(bandRows * w) else null
 
         // 7: grain. Same model as the lab: Gaussian noise, visibility
         // follows exposure (strong in shadows, gone in highlights), sigma
@@ -61,38 +72,51 @@ object LookLab {
         val std = recipe.grain * 0.045f * 255f
         val random = Random(7) // fixed seed = reproducible grain
 
-        for (i in pixels.indices) {
-            var p = pixels[i]
-            var r = ((p shr 16) and 0xFF).toFloat()
-            var g = ((p shr 8) and 0xFF).toFloat()
-            var b = (p and 0xFF).toFloat()
+        var bandTop = 0
+        while (bandTop < h) {
+            val rows = minOf(bandRows, h - bandTop)
+            val count = rows * w
 
-            if (blurPixels != null) {
-                val bp = blurPixels[i]
-                val br = ((bp shr 16) and 0xFF).toFloat()
-                val bg = ((bp shr 8) and 0xFF).toFloat()
-                val bb = (bp and 0xFF).toFloat()
-                r += recipe.local * (r - br)
-                g += recipe.local * (g - bg)
-                b += recipe.local * (b - bb)
+            bitmap.getPixels(pixels, 0, w, 0, bandTop, w, rows)
+            if (blurred != null && blurPixels != null) {
+                blurred.getPixels(blurPixels, 0, w, 0, bandTop, w, rows)
             }
 
-            if (std > 0f) {
-                val luma = (0.2126f * r + 0.7152f * g + 0.0722f * b) / 255f
-                val visibility = (1f - luma) * (1f - luma)
-                val noise = (random.nextGaussian() * std * visibility).toFloat()
-                r += noise
-                g += noise
-                b += noise
+            for (i in 0 until count) {
+                var p = pixels[i]
+                var r = ((p shr 16) and 0xFF).toFloat()
+                var g = ((p shr 8) and 0xFF).toFloat()
+                var b = (p and 0xFF).toFloat()
+
+                if (blurPixels != null) {
+                    val bp = blurPixels[i]
+                    val br = ((bp shr 16) and 0xFF).toFloat()
+                    val bg = ((bp shr 8) and 0xFF).toFloat()
+                    val bb = (bp and 0xFF).toFloat()
+                    r += recipe.local * (r - br)
+                    g += recipe.local * (g - bg)
+                    b += recipe.local * (b - bb)
+                }
+
+                if (std > 0f) {
+                    val luma = (0.2126f * r + 0.7152f * g + 0.0722f * b) / 255f
+                    val visibility = (1f - luma) * (1f - luma)
+                    val noise = (random.nextGaussian() * std * visibility).toFloat()
+                    r += noise
+                    g += noise
+                    b += noise
+                }
+
+                r = r.coerceIn(0f, 255f)
+                g = g.coerceIn(0f, 255f)
+                b = b.coerceIn(0f, 255f)
+                pixels[i] = (0xFF shl 24) or (r.toInt() shl 16) or (g.toInt() shl 8) or b.toInt()
             }
 
-            r = r.coerceIn(0f, 255f)
-            g = g.coerceIn(0f, 255f)
-            b = b.coerceIn(0f, 255f)
-            pixels[i] = (0xFF shl 24) or (r.toInt() shl 16) or (g.toInt() shl 8) or b.toInt()
+            bitmap.setPixels(pixels, 0, w, 0, bandTop, w, rows)
+            bandTop += rows
         }
 
-        bitmap.setPixels(pixels, 0, w, 0, 0, w, h)
         blurred?.recycle()
         return bitmap
     }

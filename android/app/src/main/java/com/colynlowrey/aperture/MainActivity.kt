@@ -21,19 +21,25 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -56,30 +62,43 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.delay
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
+import kotlin.math.roundToInt
 
-// TEACHING NOTE -- walking skeleton, slice 3: MOOD INPUT.
-// What's here beyond slice 2:
-//   * MoodMapper: free text -> LookRecipe (the agent's contract; today a
-//     keyword scorer, tomorrow an on-device model behind the same API)
-//   * a text field above the chips; applied moods get their own chip
-// Slices 1-2 (for the record):
+// TEACHING NOTE -- walking skeleton, slice 4: PHONE READINESS.
+// What's here beyond slice 3:
+//   * tap-to-focus: real cameras lock AF once and stay (the emulator's
+//     flat scene hid this); tap the preview to focus + meter there
+//   * shutter busy-state: processing takes seconds at 12MP; the shutter
+//     locks and shows "processing..." so nobody double-fires
+//   * memory: LookLab processes in row bands and consumes its source
+//     (~104MB peak vs ~240MB -- a 12MP phone photo would have OOM'd the
+//     default heap); manifest adds largeHeap as insurance
+// Slices 1-3 (for the record):
 //   * LookRecipe: Recipe v1 (default/dusk/noir) ported from the Look Lab
 //   * viewfinder filter: GPU ColorMatrix effect (API 31+) so the recipe
 //     is visible BEFORE you shoot -- tap chips to compare instantly
 //   * capture: raw JPEG -> LookLab.apply(full recipe) -> MediaStore
 //     so the saved photo matches what the viewfinder showed (plus the
 //     two stages previews can't render: local contrast + grain)
+//   * MoodMapper: free text -> recipe; applied moods get their own chip
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -114,6 +133,25 @@ fun CameraSkeleton() {
     // one selection model (selected = current recipe's name).
     var moodInput by remember { mutableStateOf("") }
     var moodRecipe by remember { mutableStateOf<LookRecipe?>(null) }
+
+    // Phone-readiness: shutter locks while the recipe pipeline runs so a
+    // second tap can't fire a duplicate capture mid-processing.
+    var isProcessing by remember { mutableStateOf(false) }
+
+    // Tap-to-focus feedback: a brief ring at the last tap point.
+    var focusRing by remember { mutableStateOf<Offset?>(null) }
+
+    // The bound camera; focus/metering goes through its CameraControl.
+    var camera by remember { mutableStateOf<Camera?>(null) }
+
+    // Ring shows for a beat after each tap, then clears. Re-keying on a
+    // new tap restarts the timer.
+    LaunchedEffect(focusRing) {
+        if (focusRing != null) {
+            delay(700)
+            focusRing = null
+        }
+    }
 
     val applyMood = {
         val text = moodInput.trim()
@@ -171,7 +209,7 @@ fun CameraSkeleton() {
                     it.setSurfaceProvider(previewView.surfaceProvider)
                 }
                 provider.unbindAll()
-                provider.bindToLifecycle(
+                camera = provider.bindToLifecycle(
                     lifecycleOwner,
                     CameraSelector.DEFAULT_BACK_CAMERA,
                     preview,
@@ -186,6 +224,46 @@ fun CameraSkeleton() {
     if (hasPermission) {
         Box(modifier = Modifier.fillMaxSize()) {
             AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
+
+            // Tap anywhere on the preview to focus + meter there. The
+            // metering point factory maps view coords to sensor coords
+            // (handles the preview's crop/rotation for us). A real camera
+            // locks AF once and stays -- without this, photos go soft the
+            // moment you move.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTapGestures { pos ->
+                            focusRing = pos
+                            val point = previewView.meteringPointFactory
+                                .createPoint(pos.x, pos.y)
+                            camera?.cameraControl?.startFocusAndMetering(
+                                FocusMeteringAction.Builder(point).build()
+                            )
+                        }
+                    }
+            )
+
+            // Brief white ring where you tapped -- the visual ack that
+            // focus was requested (result lands a beat later).
+            focusRing?.let { pos ->
+                val density = LocalDensity.current
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .offset {
+                            val half = with(density) { 36.dp.toPx() }
+                            IntOffset(
+                                (pos.x - half).roundToInt(),
+                                (pos.y - half).roundToInt()
+                            )
+                        }
+                        .size(72.dp)
+                        .border(2.dp, Color.White, CircleShape)
+                )
+            }
+
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -210,14 +288,29 @@ fun CameraSkeleton() {
                     onSelect = { recipe = it },
                     modifier = Modifier.padding(top = 10.dp),
                 )
+                // Shutter: dimmed + inert while processing (prevents
+                // duplicate captures); label reserves the line so the
+                // layout never jumps.
                 Box(
                     modifier = Modifier
                         .padding(top = 16.dp)
                         .size(72.dp)
+                        .alpha(if (isProcessing) 0.35f else 1f)
                         .background(Color.White, shape = CircleShape)
-                        .clickable {
-                            capturePhoto(context, imageCapture, recipe)
+                        .clickable(enabled = !isProcessing) {
+                            isProcessing = true
+                            capturePhoto(context, imageCapture, recipe) {
+                                isProcessing = false
+                            }
                         }
+                )
+                Text(
+                    text = if (isProcessing) "processing\u2026" else " ",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    modifier = Modifier
+                        .padding(top = 6.dp)
+                        .height(16.dp),
                 )
             }
         }
@@ -290,7 +383,14 @@ fun PresetRow(
 
 // Capture flow: raw JPEG to cache -> full recipe in LookLab -> MediaStore.
 // Raw first (never lose a photo to a processing crash), then processed.
-private fun capturePhoto(context: Context, imageCapture: ImageCapture, recipe: LookRecipe) {
+// onFinished fires on every exit path (success, processing failure,
+// capture error) so the shutter's busy state always clears.
+private fun capturePhoto(
+    context: Context,
+    imageCapture: ImageCapture,
+    recipe: LookRecipe,
+    onFinished: () -> Unit,
+) {
     val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
     val cacheFile = File(context.cacheDir, "aperture_$timestamp.jpg")
     val options = ImageCapture.OutputFileOptions.Builder(cacheFile).build()
@@ -310,9 +410,10 @@ private fun capturePhoto(context: Context, imageCapture: ImageCapture, recipe: L
                         // saved photo comes out sideways.
                         val upright = applyExifOrientation(raw, cacheFile.absolutePath)
                         if (upright !== raw) raw.recycle()
+                        // LookLab CONSUMES its source (memory ownership --
+                        // see LookLab.kt); no upright.recycle() here.
                         val processed = LookLab.apply(upright, recipe)
                         saveToGallery(context, processed, "APERTURE_$timestamp.jpg")
-                        upright.recycle()
                         processed.recycle()
                         cacheFile.delete()
                         Handler(Looper.getMainLooper()).post {
@@ -321,10 +422,12 @@ private fun capturePhoto(context: Context, imageCapture: ImageCapture, recipe: L
                                 "Saved with '${recipe.name}' look to Pictures/Aperture",
                                 Toast.LENGTH_SHORT
                             ).show()
+                            onFinished()
                         }
                     } catch (e: Exception) {
                         Handler(Looper.getMainLooper()).post {
                             Toast.makeText(context, "Processing failed: ${e.message}", Toast.LENGTH_LONG).show()
+                            onFinished()
                         }
                     }
                 }.start()
@@ -332,6 +435,7 @@ private fun capturePhoto(context: Context, imageCapture: ImageCapture, recipe: L
 
             override fun onError(exception: ImageCaptureException) {
                 Toast.makeText(context, "Capture failed: ${exception.message}", Toast.LENGTH_LONG).show()
+                onFinished()
             }
         }
     )

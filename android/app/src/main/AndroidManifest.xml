@@ -3,14 +3,18 @@
 
     <!-- TEACHING NOTE: the manifest is the app's ID card and permission
          application form. Declaring CAMERA here is step 1; the user must
-         still grant it at runtime (see MainActivity). -->
+         still grant it at runtime (see MainActivity).
+         largeHeap: photo processing at 12MP holds the output, the blur,
+         and band buffers at once (~100MB after banding); the default
+         ~256MB heap leaves too little headroom next to the camera stack. -->
     <uses-feature android:name="android.hardware.camera.any" />
     <uses-permission android:name="android.permission.CAMERA" />
 
     <application
         android:label="Aperture"
         android:icon="@android:drawable/ic_menu_camera"
-        android:theme="@android:style/Theme.Material.NoActionBar">
+        android:theme="@android:style/Theme.Material.NoActionBar"
+        android:largeHeap="true">
         <activity
             android:name=".MainActivity"
             android:exported="true">
