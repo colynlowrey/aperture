@@ -3,6 +3,7 @@ package com.colynlowrey.aperture
 import android.Manifest
 import android.content.ContentValues
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -82,16 +83,17 @@ import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
-// TEACHING NOTE -- walking skeleton, slice 4: PHONE READINESS.
-// What's here beyond slice 3:
-//   * tap-to-focus: real cameras lock AF once and stay (the emulator's
-//     flat scene hid this); tap the preview to focus + meter there
-//   * shutter busy-state: processing takes seconds at 12MP; the shutter
-//     locks and shows "processing..." so nobody double-fires
-//   * memory: LookLab processes in row bands and consumes its source
-//     (~104MB peak vs ~240MB -- a 12MP phone photo would have OOM'd the
-//     default heap); manifest adds largeHeap as insurance
-// Slices 1-3 (for the record):
+// TEACHING NOTE -- walking skeleton, slice 5: VALIDATION INSTRUMENTATION.
+// What's here beyond slice 4:
+//   * diagnostics overlay (debug builds): capture dims, look/total time,
+//     peak native heap -- turns the first real-phone session into MEASURED
+//     validation of the 12MP memory fix instead of "it didn't crash"
+//   * exposure compensation (EV): the first agent-facing CAPTURE knob
+//     (mood drives the look; EV drives the sensor). Meaningless on the
+//     emulator's fixed-lit scene -- real light is the test
+//   * camera flip: front/back rebind -- a second sensor exercises a
+//     different rotation/EXIF path
+// Slices 1-4 (for the record):
 //   * LookRecipe: Recipe v1 (default/dusk/noir) ported from the Look Lab
 //   * viewfinder filter: GPU ColorMatrix effect (API 31+) so the recipe
 //     is visible BEFORE you shoot -- tap chips to compare instantly
@@ -99,6 +101,8 @@ import kotlin.math.roundToInt
 //     so the saved photo matches what the viewfinder showed (plus the
 //     two stages previews can't render: local contrast + grain)
 //   * MoodMapper: free text -> recipe; applied moods get their own chip
+//   * tap-to-focus + shutter busy-state (slice 4); LookLab banded memory
+//     path + largeHeap so 12MP photos don't OOM (slice 4)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -143,6 +147,16 @@ fun CameraSkeleton() {
 
     // The bound camera; focus/metering goes through its CameraControl.
     var camera by remember { mutableStateOf<Camera?>(null) }
+
+    // Slice 5: which lens is bound, the EV index (seeded from hardware
+    // state on every bind), and the last capture's diagnostics line
+    // (null until the first photo). Diagnostics render only on debug
+    // builds -- release hides the numbers via the debuggable flag.
+    var useFront by remember { mutableStateOf(false) }
+    var evIndex by remember { mutableStateOf(0) }
+    var diagnostics by remember { mutableStateOf<String?>(null) }
+    val isDebugBuild =
+        (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
 
     // Ring shows for a beat after each tap, then clears. Re-keying on a
     // new tap restarts the timer.
@@ -199,7 +213,11 @@ fun CameraSkeleton() {
         }
     }
 
-    LaunchedEffect(hasPermission) {
+    // Re-keyed on useFront: flipping rebinds the whole session to the
+    // other lens and re-reads its EV range (front and back sensors can
+    // expose different ranges). A failed front bind reverts to back so
+    // the user is never stuck on a dead preview.
+    LaunchedEffect(hasPermission, useFront) {
         if (!hasPermission) return@LaunchedEffect
         val providerFuture = ProcessCameraProvider.getInstance(context)
         providerFuture.addListener({
@@ -208,14 +226,23 @@ fun CameraSkeleton() {
                 val preview = Preview.Builder().build().also {
                     it.setSurfaceProvider(previewView.surfaceProvider)
                 }
+                val selector = CameraSelector.Builder()
+                    .requireLensFacing(
+                        if (useFront) CameraSelector.LENS_FACING_FRONT
+                        else CameraSelector.LENS_FACING_BACK
+                    )
+                    .build()
                 provider.unbindAll()
-                camera = provider.bindToLifecycle(
+                val bound = provider.bindToLifecycle(
                     lifecycleOwner,
-                    CameraSelector.DEFAULT_BACK_CAMERA,
+                    selector,
                     preview,
                     imageCapture
                 )
+                camera = bound
+                evIndex = bound.cameraInfo.exposureState.exposureCompensationIndex
             } catch (e: Exception) {
+                if (useFront) useFront = false
                 Toast.makeText(context, "Camera failed: ${e.message}", Toast.LENGTH_LONG).show()
             }
         }, ContextCompat.getMainExecutor(context))
@@ -264,6 +291,41 @@ fun CameraSkeleton() {
                 )
             }
 
+            // Slice 5: lens flip. Inert while processing -- rebinding the
+            // session under an active capture would kill the photo.
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(16.dp)
+                    .size(44.dp)
+                    .background(Color.Black.copy(alpha = 0.4f), CircleShape)
+                    .clickable(enabled = !isProcessing) { useFront = !useFront },
+                contentAlignment = Alignment.Center
+            ) {
+                Text("flip", color = Color.White, fontSize = 12.sp)
+            }
+
+            // Slice 5: diagnostics line -- last capture's real numbers.
+            // Debug builds only; non-clickable so taps fall through to
+            // the focus layer underneath.
+            if (isDebugBuild) {
+                diagnostics?.let { line ->
+                    Text(
+                        text = line,
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(16.dp)
+                            .background(
+                                Color.Black.copy(alpha = 0.55f),
+                                RoundedCornerShape(6.dp)
+                            )
+                            .padding(horizontal = 6.dp, vertical = 3.dp)
+                    )
+                }
+            }
+
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -288,6 +350,39 @@ fun CameraSkeleton() {
                     onSelect = { recipe = it },
                     modifier = Modifier.padding(top = 10.dp),
                 )
+                // Exposure compensation -- the sensor-side counterpart to
+                // the look chips (first knob the agent will drive that
+                // isn't a look). Hidden when the device reports no EV
+                // support (some emulators don't).
+                camera?.cameraInfo?.exposureState?.let { exposure ->
+                    if (exposure.isExposureCompensationSupported) {
+                        val step = exposure.exposureCompensationStep.toFloat()
+                        val range = exposure.exposureCompensationRange
+                        val lo = range.lower.toInt()
+                        val hi = range.upper.toInt()
+                        fun setEv(next: Int) {
+                            val clamped = next.coerceIn(lo, hi)
+                            if (clamped != evIndex) {
+                                evIndex = clamped
+                                camera?.cameraControl
+                                    ?.setExposureCompensationIndex(clamped)
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.padding(top = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            EvButton(label = "-") { setEv(evIndex - 1) }
+                            Text(
+                                text = String.format(Locale.US, "%+.1f EV", evIndex * step),
+                                color = Color.White,
+                                fontSize = 14.sp,
+                            )
+                            EvButton(label = "+") { setEv(evIndex + 1) }
+                        }
+                    }
+                }
                 // Shutter: dimmed + inert while processing (prevents
                 // duplicate captures); label reserves the line so the
                 // layout never jumps.
@@ -299,9 +394,13 @@ fun CameraSkeleton() {
                         .background(Color.White, shape = CircleShape)
                         .clickable(enabled = !isProcessing) {
                             isProcessing = true
-                            capturePhoto(context, imageCapture, recipe) {
-                                isProcessing = false
-                            }
+                            capturePhoto(
+                                context,
+                                imageCapture,
+                                recipe,
+                                onFinished = { isProcessing = false },
+                                onDiagnostics = { diagnostics = it },
+                            )
                         }
                 )
                 Text(
@@ -381,15 +480,34 @@ fun PresetRow(
     }
 }
 
+// Small circular stepper for EV. Kept deliberately physical (two buttons
+// around a readout) rather than a slider: EV moves in discrete thirds,
+// and one tap = one step is what the agent's API maps to too.
+@Composable
+fun EvButton(label: String, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .size(36.dp)
+            .background(Color.White.copy(alpha = 0.18f), CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, color = Color.White, fontSize = 18.sp)
+    }
+}
+
 // Capture flow: raw JPEG to cache -> full recipe in LookLab -> MediaStore.
 // Raw first (never lose a photo to a processing crash), then processed.
 // onFinished fires on every exit path (success, processing failure,
 // capture error) so the shutter's busy state always clears.
+// onDiagnostics delivers the slice-5 measurement line (dims, timings,
+// peak native heap) for the debug overlay.
 private fun capturePhoto(
     context: Context,
     imageCapture: ImageCapture,
     recipe: LookRecipe,
     onFinished: () -> Unit,
+    onDiagnostics: (String) -> Unit,
 ) {
     val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
     val cacheFile = File(context.cacheDir, "aperture_$timestamp.jpg")
@@ -404,7 +522,12 @@ private fun capturePhoto(
                 // background thread too so the UI never hitches.
                 Thread {
                     try {
+                        val pipeStart = System.nanoTime()
                         val raw = BitmapFactory.decodeFile(cacheFile.absolutePath)
+                        // Sensor output dims -- this is the resolution the
+                        // memory path has to survive (12MP on a real phone).
+                        val captureW = raw.width
+                        val captureH = raw.height
                         // CameraX records rotation as EXIF metadata, not in
                         // the pixels. We re-encode, so bake it in now or the
                         // saved photo comes out sideways.
@@ -412,11 +535,19 @@ private fun capturePhoto(
                         if (upright !== raw) raw.recycle()
                         // LookLab CONSUMES its source (memory ownership --
                         // see LookLab.kt); no upright.recycle() here.
+                        val lookStart = System.nanoTime()
                         val processed = LookLab.apply(upright, recipe)
+                        val lookMs = (System.nanoTime() - lookStart) / 1_000_000
                         saveToGallery(context, processed, "APERTURE_$timestamp.jpg")
                         processed.recycle()
                         cacheFile.delete()
+                        val totalMs = (System.nanoTime() - pipeStart) / 1_000_000
+                        val peakMb = LookLab.peakNativeBytes / (1024 * 1024)
+                        val line =
+                            "${captureW}x$captureH · look ${lookMs}ms · " +
+                                "total ${totalMs}ms · peak ${peakMb}MB"
                         Handler(Looper.getMainLooper()).post {
+                            onDiagnostics(line)
                             Toast.makeText(
                                 context,
                                 "Saved with '${recipe.name}' look to Pictures/Aperture",

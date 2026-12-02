@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
+import android.os.Debug
 import java.util.Random
 
 // TEACHING NOTE -- the capture-side port of look-lab/process.py:
@@ -28,7 +29,17 @@ object LookLab {
     // Peak drops to ~104MB, and the manifest adds largeHeap as insurance.
     // Band order is still row-major, so the seeded grain pattern is
     // byte-identical to the old full-array version.
+    // Slice 5 diagnostics: peak native heap observed during apply().
+    // Bitmap pixels live in NATIVE memory on API 26+ (the Java heap would
+    // show almost nothing), so we sample Debug.getNativeHeapAllocatedSize()
+    // at the hot points -- matrix draw, blur existence, once per band --
+    // and keep the max. Reset by every apply(); read by MainActivity for
+    // the diagnostics overlay after the call returns.
+    var peakNativeBytes: Long = 0L
+        private set
+
     fun apply(source: Bitmap, recipe: LookRecipe): Bitmap {
+        peakNativeBytes = 0L
         val w = source.width
         val h = source.height
 
@@ -40,6 +51,9 @@ object LookLab {
             colorFilter = ColorMatrixColorFilter(recipe.toColorMatrix())
         }
         canvas.drawBitmap(source, 0f, 0f, paint)
+        // Sample here, while source + output are BOTH alive -- this stage
+        // is a real peak candidate.
+        peakNativeBytes = Debug.getNativeHeapAllocatedSize()
         // Source consumed -- caller must not recycle it after this call.
         source.recycle()
 
@@ -57,6 +71,8 @@ object LookLab {
             )
             blurred = Bitmap.createScaledBitmap(small, w, h, true)
             small.recycle()
+            // Output + full-size blur both alive -- the banded path's peak.
+            peakNativeBytes = maxOf(peakNativeBytes, Debug.getNativeHeapAllocatedSize())
         }
 
         // ~1M pixels per band = ~4MB per buffer, whatever the photo size.
@@ -74,6 +90,7 @@ object LookLab {
 
         var bandTop = 0
         while (bandTop < h) {
+            peakNativeBytes = maxOf(peakNativeBytes, Debug.getNativeHeapAllocatedSize())
             val rows = minOf(bandRows, h - bandTop)
             val count = rows * w
 
