@@ -46,12 +46,22 @@ dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
 
     // CameraX -- the friendly camera API. Teaches less, works more.
-    implementation("androidx.camera:camera-core:1.3.4")
-    implementation("androidx.camera:camera-camera2:1.3.4")
-    implementation("androidx.camera:camera-lifecycle:1.3.4")
-    implementation("androidx.camera:camera-view:1.3.4")
+    // 1.4.2: 1.3.4 bundled a native lib (libimage_processing_util_jni.so)
+    // built for 4 KB pages, tripping Android 15+'s 16 KB page-size
+    // warning on-device. 1.4.2 ships it 16 KB-aligned AND still works
+    // with AGP 8.5.2 / compileSdk 34 (1.5.3+ wants AGP 8.6+/SDK 35+ --
+    // a toolchain upgrade for its own slice).
+    implementation("androidx.camera:camera-core:1.4.2")
+    implementation("androidx.camera:camera-camera2:1.4.2")
+    implementation("androidx.camera:camera-lifecycle:1.4.2")
+    implementation("androidx.camera:camera-view:1.4.2")
 
     // EXIF reader -- capture JPEGs carry their rotation as metadata; we
     // re-encode the bitmap, so we must apply it ourselves.
     implementation("androidx.exifinterface:exifinterface:1.3.7")
+
+    // 16 KB page-size alignment: Compose pulls graphics-path 1.0.1 in
+    // transitively, whose native lib is also 4 KB-aligned (same warning
+    // as camera-core above). Pin to the rebuilt 1.1.0.
+    implementation("androidx.graphics:graphics-path:1.1.0")
 }
