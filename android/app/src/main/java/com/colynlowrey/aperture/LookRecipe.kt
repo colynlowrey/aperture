@@ -19,7 +19,16 @@ data class LookRecipe(
     companion object {
         val OFF    = LookRecipe("off",    0.000f, 0.00f, 1.00f, 0.00f, 1.00f, 0.00f, 0.00f)
         val DEFAULT = LookRecipe("default", 0.010f, 0.06f, 1.06f, 0.08f, 1.08f, 0.25f, 0.25f)
-        val DUSK   = LookRecipe("dusk",    0.020f, 0.03f, 1.08f, 0.08f, 1.08f, 0.25f, 0.30f)
+        // Dusk v2 (user feedback: "the difference between dusk and default
+        // is minimal"). The old dusk differed from default only by three
+        // timid tone nudges -- same warmth, same saturation, identical in
+        // the viewfinder. Dusk now owns an evening identity: amber low
+        // light (warmth 0.08 -> 0.16), dead-eved shadows (lift 0.06 ->
+        // 0.02), punchier contrast, slightly muted color, heavier grain.
+        // Every matrix-visible knob moves, so the preview shows it too.
+        val DUSK   = LookRecipe("dusk",    0.030f, 0.02f, 1.12f, 0.16f, 1.00f, 0.40f, 0.35f)
+        // Noir stays neutral-deep (its identity is tone, not color) so it
+        // reads clearly against dusk's amber cast.
         val NOIR   = LookRecipe("noir",    0.035f, 0.00f, 1.10f, 0.08f, 1.08f, 0.25f, 0.40f)
 
         val ALL = listOf(OFF, DEFAULT, DUSK, NOIR)

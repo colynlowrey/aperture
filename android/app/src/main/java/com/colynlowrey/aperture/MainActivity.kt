@@ -138,6 +138,13 @@ fun CameraSkeleton() {
     var moodInput by remember { mutableStateOf("") }
     var moodRecipe by remember { mutableStateOf<LookRecipe?>(null) }
 
+    // Looks tray (user feedback: chips always visible felt like a filter
+    // picker, and dusk's chip didn't earn its tap). The viewfinder loads
+    // and stays on DEFAULT; one "looks" tap expands the preset chips on
+    // demand. Applying a mood auto-expands so the user's own chip is
+    // visible where they expect it.
+    var looksExpanded by remember { mutableStateOf(false) }
+
     // Phone-readiness: shutter locks while the recipe pipeline runs so a
     // second tap can't fire a duplicate capture mid-processing.
     var isProcessing by remember { mutableStateOf(false) }
@@ -173,6 +180,7 @@ fun CameraSkeleton() {
             val result = MoodMapper.map(text)
             moodRecipe = result.recipe
             recipe = result.recipe
+            looksExpanded = true
             Toast.makeText(
                 context,
                 if (result.matched.isEmpty()) {
@@ -344,16 +352,43 @@ fun CameraSkeleton() {
                     onInput = { moodInput = it },
                     onApply = applyMood,
                 )
-                PresetRow(
-                    selected = recipe,
-                    mood = moodRecipe,
-                    onSelect = { recipe = it },
+                // Looks tray: collapsed by default (viewfinder = default
+                // look, one row of controls). Tap to expand the presets;
+                // the active look's name lives on the button so the
+                // current state is never hidden.
+                Row(
                     modifier = Modifier.padding(top = 10.dp),
-                )
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = looksExpanded,
+                        onClick = { looksExpanded = !looksExpanded },
+                        label = {
+                            Text(
+                                if (looksExpanded) "looks \u25be"
+                                else "look: ${recipe.name} \u25b8"
+                            )
+                        },
+                        shape = RoundedCornerShape(50),
+                    )
+                }
+                if (looksExpanded) {
+                    PresetRow(
+                        selected = recipe,
+                        mood = moodRecipe,
+                        onSelect = {
+                            recipe = it
+                            looksExpanded = false
+                        },
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
                 // Exposure compensation -- the sensor-side counterpart to
                 // the look chips (first knob the agent will drive that
-                // isn't a look). Hidden when the device reports no EV
-                // support (some emulators don't).
+                // isn't a look). Labeled "exposure" in the UI (user
+                // feedback: EV is jargon). Hidden when the device reports
+                // no EV support (some emulators don't).
                 camera?.cameraInfo?.exposureState?.let { exposure ->
                     if (exposure.isExposureCompensationSupported) {
                         val step = exposure.exposureCompensationStep.toFloat()
@@ -375,7 +410,7 @@ fun CameraSkeleton() {
                         ) {
                             EvButton(label = "-") { setEv(evIndex - 1) }
                             Text(
-                                text = String.format(Locale.US, "%+.1f EV", evIndex * step),
+                                text = String.format(Locale.US, "exposure %+.1f", evIndex * step),
                                 color = Color.White,
                                 fontSize = 14.sp,
                             )

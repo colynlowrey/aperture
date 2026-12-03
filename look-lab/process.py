@@ -51,13 +51,13 @@ PRESETS = {
         "blacks": 0.035, "lift": 0.0, "contrast": 1.10, "local": 0.40,
         "warmth": 0.08, "saturation": 1.08, "grain": 0.25, "sharpen": 0.0,
     },
-    # "dusk": between default and noir. Blacks are deep but not crushed,
-    # a touch of lift keeps dark areas alive, local contrast is present
-    # but polite. For night scenes with light sources that shouldn't
-    # completely swallow their surroundings.
+    # "dusk": evening identity, not a timid midpoint. User feedback showed
+    # the old dusk (warmth 0.08, sat 1.08 -- identical to default) was
+    # invisible next to default. Dusk now owns amber low light, dead-eved
+    # shadows, punchier contrast, muted color, heavier grain.
     "dusk": {
-        "blacks": 0.02, "lift": 0.03, "contrast": 1.08, "local": 0.30,
-        "warmth": 0.08, "saturation": 1.08, "grain": 0.25, "sharpen": 0.0,
+        "blacks": 0.03, "lift": 0.02, "contrast": 1.12, "local": 0.35,
+        "warmth": 0.16, "saturation": 1.00, "grain": 0.40, "sharpen": 0.0,
     },
 }
 
