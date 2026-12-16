@@ -203,9 +203,12 @@ object MoodMapper {
         "boost" to "more",
         "raise" to "more",
         "bump" to "more",
+        "strengthen" to "more",
+        "deepen" to "more",
         "extra" to "more",
         "remove" to "less",
         "reduce" to "less",
+        "soften" to "less",
         "kill" to "less",
         "drop" to "less",
     )
@@ -219,6 +222,15 @@ object MoodMapper {
         "a little", "i'd like", "id like", "i want", "can you",
         "could you", "give me", "gimme", "please", "make it",
         "the", "a", "some",
+    )
+
+    // Topic stems: the words a sentence-level direction can attach to.
+    // Only clauses containing one of these inherit the direction, which
+    // is what keeps scene keys intact across a split -- "black and
+    // white and less grain" survives because "white" isn't a topic.
+    private val TOPICS = listOf(
+        "black", "contrast", "grain", "warm", "color", "saturat",
+        "clarity", "shadow", "texture", "pop",
     )
 
     /**
@@ -236,7 +248,37 @@ object MoodMapper {
         for (f in FILLERS) {
             s = Regex("\\b$f\\b").replace(s, " ")
         }
-        return s.replace(Regex("\\s+"), " ").trim()
+        s = s.replace(Regex("\\s+"), " ").trim()
+        return distributeDirection(s)
+    }
+
+    // One direction can carry a whole sentence: "boost blacks and
+    // contrast" (already rewritten to "more blacks and contrast")
+    // becomes "more blacks and more contrast", so contiguous phrase
+    // keys still match. Clauses that already name a direction
+    // (more/less/too) keep theirs; clauses without a known topic are
+    // untouched, and separators are preserved verbatim so multi-word
+    // scene keys ("black and white") survive the split.
+    private fun distributeDirection(t: String): String {
+        val dir = listOf("more", "less").firstOrNull {
+            Regex("\\b$it\\b").containsMatchIn(t)
+        } ?: return t
+        val sep = Regex("\\s+(?:and|&)\\s+|\\s*[,;+]\\s*")
+        val explicit = Regex("\\b(?:more|less|too)\\b")
+        fun expand(clause: String): String {
+            val c = clause.trim()
+            if (c.isEmpty() || explicit.containsMatchIn(c)) return clause
+            return if (TOPICS.any { c.contains(it) }) "$dir $clause" else clause
+        }
+        val out = StringBuilder()
+        var last = 0
+        for (m in sep.findAll(t)) {
+            out.append(expand(t.substring(last, m.range.first)))
+            out.append(m.value)
+            last = m.range.last + 1
+        }
+        out.append(expand(t.substring(last)))
+        return out.toString().replace(Regex("\\s+"), " ").trim()
     }
 
     // Corrections nudge the CURRENT recipe. Deltas come from the
@@ -271,7 +313,7 @@ object MoodMapper {
             "contrast down",
         ) { r -> r.copy(contrast = (r.contrast - 0.04f).coerceAtLeast(0.85f)) },
         Correction(
-            listOf("needs contrast", "more contrast", "needs pop", "more pop", "flat"),
+            listOf("needs contrast", "more contrast", "needs pop", "more pop", "flat", "contrast"),
             "contrast up",
         ) { r ->
             r.copy(
@@ -300,22 +342,36 @@ object MoodMapper {
             // -- the teaching point writes itself.)
             r.copy(local = (r.local + 0.08f).coerceAtMost(0.6f))
         },
+        // Lifted shadows runs BEFORE the deeper-blacks correction so
+        // its "less blacks" key claims the lift direction for the bare
+        // "blacks" topic; the bare key below can't flip it.
         Correction(
-            listOf("blacks are muddy", "muddy shadows", "muddy blacks"),
-            "deeper blacks",
-        ) { r ->
-            r.copy(
-                blacks = (r.blacks - 0.008f).coerceAtLeast(0f),
-                lift = (r.lift - 0.015f).coerceAtLeast(0f),
-            )
-        },
-        Correction(
-            listOf("shadows too dead", "lift the shadows", "lift shadows"),
+            listOf(
+                "shadows too dead", "lift the shadows", "lift shadows",
+                "lift blacks", "less blacks",
+            ),
             "lifted shadows",
         ) { r ->
             r.copy(
                 lift = (r.lift + 0.02f).coerceAtMost(0.15f),
                 blacks = (r.blacks - 0.005f).coerceAtLeast(0f),
+            )
+        },
+        Correction(
+            listOf(
+                "blacks are muddy", "muddy shadows", "muddy blacks",
+                "more blacks", "deeper blacks", "deeper shadows",
+                "stronger blacks", "crush blacks", "blacks",
+            ),
+            "deeper blacks",
+        ) { r ->
+            // Sign flipped 2026-12-15: blacks is a floor CRUSH
+            // (y = (x-b)/(1-b)), so deeper blacks means a HIGHER b --
+            // the old -0.008 delivered the opposite of its own cue and
+            // disagreed with the identical-intent "too bright" row.
+            r.copy(
+                blacks = (r.blacks + 0.008f).coerceAtMost(0.15f),
+                lift = (r.lift - 0.015f).coerceAtLeast(0f),
             )
         },
         Correction(
