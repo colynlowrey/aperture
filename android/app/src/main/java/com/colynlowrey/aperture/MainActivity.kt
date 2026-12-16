@@ -19,6 +19,11 @@ import android.os.Looper
 import android.provider.MediaStore
 import android.util.Log
 import android.widget.Toast
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -35,11 +40,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -47,26 +54,35 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
@@ -84,6 +100,17 @@ import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
+// TEACHING NOTE -- UI v2, the rangefinder HUD (mockup-approved: Option B
+// layout, Tier 2 density, amber accent):
+//   * full-bleed viewfinder, no bottom scrim -- the mood box is a floating
+//     command line up top, looks collapse into a handle that always shows
+//     the active name, shutter + flip sit at the bottom
+//   * EV ladder (left edge) replaces the -/+ stepper; status strip up top
+//     shows look / EV / ready-proc -- real values only, no fake telemetry
+//   * corner brackets + center reticle are ORNAMENT (user decision: they
+//     make no framing claim -- the capture is wider than the preview)
+//   * Tier 3 furniture (info stack, frame counter, AF-L) deferred
+//
 // TEACHING NOTE -- walking skeleton, slice 5: VALIDATION INSTRUMENTATION.
 // What's here beyond slice 4:
 //   * diagnostics overlay (debug builds): capture dims, look/total time,
@@ -151,6 +178,16 @@ fun CameraSkeleton() {
     // Phone-readiness: shutter locks while the recipe pipeline runs so a
     // second tap can't fire a duplicate capture mid-processing.
     var isProcessing by remember { mutableStateOf(false) }
+
+    // Quick toggles (status strip): grid = thirds guides over the
+    // viewfinder; timer = delayed shutter (cycles 0s -> 3s -> 10s);
+    // aspect = center-crop applied to the SAVED photo (cycles
+    // 4:3 -> 16:9 -> 1:1). All three affect real output, not decoration.
+    var showGrid by remember { mutableStateOf(false) }
+    var timerSeconds by remember { mutableStateOf(0) }
+    var aspectIndex by remember { mutableStateOf(0) }
+    // Countdown: >0 while a timer is ticking down to capture.
+    var countdown by remember { mutableStateOf(0) }
 
     // Tap-to-focus feedback: a brief ring at the last tap point.
     var focusRing by remember { mutableStateOf<Offset?>(null) }
@@ -275,6 +312,41 @@ fun CameraSkeleton() {
         }, ContextCompat.getMainExecutor(context))
     }
 
+    // Aspect chips: ratios the SAVED photo is center-cropped to.
+    val aspectRatio = when (ASPECTS[aspectIndex]) {
+        "16:9" -> 16f / 9f
+        "1:1" -> 1f
+        else -> 4f / 3f
+    }
+
+    // Capture launcher, shared by the immediate shutter and the timer.
+    val fireCapture = {
+        isProcessing = true
+        capturePhoto(
+            context,
+            imageCapture,
+            recipe,
+            aspectRatio,
+            onFinished = { isProcessing = false },
+            onDiagnostics = { diagnostics = it },
+        )
+    }
+
+    // Timer: counts down once per second, fires the capture at zero.
+    // Re-keyed on countdown; the >0 branch is the only one that runs
+    // the delay, so the idle state costs nothing.
+    LaunchedEffect(countdown) {
+        if (countdown > 0) {
+            delay(1000)
+            if (countdown == 1) {
+                countdown = 0
+                fireCapture()
+            } else {
+                countdown -= 1
+            }
+        }
+    }
+
     if (hasPermission) {
         Box(modifier = Modifier.fillMaxSize()) {
             AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
@@ -318,32 +390,67 @@ fun CameraSkeleton() {
                 )
             }
 
-            // Slice 5: lens flip. Inert while processing -- rebinding the
-            // session under an active capture would kill the photo.
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(16.dp)
-                    .size(44.dp)
-                    .background(Color.Black.copy(alpha = 0.4f), CircleShape)
-                    .clickable(enabled = !isProcessing) { useFront = !useFront },
-                contentAlignment = Alignment.Center
-            ) {
-                Text("flip", color = Color.White, fontSize = 12.sp)
+            // ---- Quick toggle: composition grid (thirds guides) ----
+            if (showGrid) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawBehind {
+                            val stroke = 1.dp.toPx()
+                            val w = size.width
+                            val h = size.height
+                            for (i in 1..2) {
+                                val x = w * i / 3f
+                                val y = h * i / 3f
+                                drawLine(HudAmberDim, Offset(x, 0f), Offset(x, h), stroke)
+                                drawLine(HudAmberDim, Offset(0f, y), Offset(w, y), stroke)
+                            }
+                        },
+                )
             }
 
+            // ---- HUD: status strip (quick toggles + readiness) ----
+            StatusStrip(
+                grid = showGrid,
+                onGrid = { showGrid = !showGrid },
+                timer = timerSeconds,
+                onTimer = {
+                    timerSeconds = when (timerSeconds) {
+                        0 -> 3; 3 -> 10; else -> 0
+                    }
+                },
+                aspect = ASPECTS[aspectIndex],
+                onAspect = {
+                    aspectIndex = (aspectIndex + 1) % ASPECTS.size
+                },
+                ready = !isProcessing,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 8.dp, start = 12.dp, end = 12.dp),
+            )
+
+            // ---- HUD: mood command line (the agent's slot) ----
+            MoodCommandLine(
+                input = moodInput,
+                onInput = { moodInput = it },
+                onApply = applyMood,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 64.dp, start = 12.dp, end = 12.dp),
+            )
+
             // Slice 5: diagnostics line -- last capture's real numbers.
-            // Debug builds only; non-clickable so taps fall through to
-            // the focus layer underneath.
+            // Debug builds only; sits beside the top bracket, non-clickable
+            // so taps fall through to the focus layer underneath.
             if (isDebugBuild) {
                 diagnostics?.let { line ->
                     Text(
                         text = line,
                         color = Color.White,
-                        fontSize = 11.sp,
+                        fontSize = 10.sp,
                         modifier = Modifier
                             .align(Alignment.TopStart)
-                            .padding(16.dp)
+                            .padding(top = 150.dp, start = 48.dp)
                             .background(
                                 Color.Black.copy(alpha = 0.55f),
                                 RoundedCornerShape(6.dp)
@@ -353,45 +460,63 @@ fun CameraSkeleton() {
                 }
             }
 
+            // ---- HUD: framing brackets + reticle (ORNAMENT -- they make
+            // no framing claim; the capture is wider than the preview) ----
+            Bracket(
+                BracketCorner.TL,
+                Modifier.align(Alignment.TopStart).offset(x = 14.dp, y = 150.dp),
+            )
+            Bracket(
+                BracketCorner.TR,
+                Modifier.align(Alignment.TopEnd).offset(x = (-14).dp, y = 150.dp),
+            )
+            Bracket(
+                BracketCorner.BL,
+                Modifier.align(Alignment.BottomStart).offset(x = 14.dp, y = (-170).dp),
+            )
+            Bracket(
+                BracketCorner.BR,
+                Modifier.align(Alignment.BottomEnd).offset(x = (-14).dp, y = (-170).dp),
+            )
+            HudReticle(Modifier.align(Alignment.Center))
+
+            // ---- HUD: EV ladder (left edge) -- the sensor-side knob.
+            // Hidden when the device reports no EV support. ----
+            camera?.cameraInfo?.exposureState?.let { exposure ->
+                if (exposure.isExposureCompensationSupported) {
+                    EvLadder(
+                        current = evIndex,
+                        step = exposure.exposureCompensationStep.toFloat(),
+                        lo = exposure.exposureCompensationRange.lower,
+                        hi = exposure.exposureCompensationRange.upper,
+                        onSelect = { next ->
+                            val clamped = next.coerceIn(
+                                exposure.exposureCompensationRange.lower,
+                                exposure.exposureCompensationRange.upper,
+                            )
+                            if (clamped != evIndex) {
+                                evIndex = clamped
+                                camera?.cameraControl
+                                    ?.setExposureCompensationIndex(clamped)
+                            }
+                        },
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .padding(start = 14.dp),
+                    )
+                }
+            }
+
+            // ---- HUD: bottom controls. No scrim -- the panel lives at
+            // the very bottom edge so the viewfinder stays full-bleed.
+            // Looks tray collapses into the handle; the active look's
+            // name is always on it, so state is never hidden.
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    // Scrim: the controls sit over live video; a soft dark
-                    // panel keeps text and chips legible without hiding
-                    // the frame above.
-                    .background(
-                        Color.Black.copy(alpha = 0.45f),
-                        RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
-                    )
-                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                    .padding(bottom = 24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                MoodRow(
-                    input = moodInput,
-                    onInput = { moodInput = it },
-                    onApply = applyMood,
-                )
-                // Looks tray: collapsed by default (viewfinder = default
-                // look, one row of controls). Tap to expand the presets;
-                // the active look's name lives on the button so the
-                // current state is never hidden.
-                Row(
-                    modifier = Modifier.padding(top = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    FilterChip(
-                        selected = looksExpanded,
-                        onClick = { looksExpanded = !looksExpanded },
-                        label = {
-                            Text(
-                                if (looksExpanded) "looks \u25be"
-                                else "look: ${recipe.name} \u25b8"
-                            )
-                        },
-                        shape = RoundedCornerShape(50),
-                    )
-                }
                 if (looksExpanded) {
                     PresetRow(
                         selected = recipe,
@@ -400,70 +525,53 @@ fun CameraSkeleton() {
                             recipe = it
                             looksExpanded = false
                         },
-                        modifier = Modifier.padding(top = 8.dp),
+                        modifier = Modifier.padding(bottom = 10.dp),
                     )
                 }
-                // Exposure compensation -- the sensor-side counterpart to
-                // the look chips (first knob the agent will drive that
-                // isn't a look). Labeled "exposure" in the UI (user
-                // feedback: EV is jargon). Hidden when the device reports
-                // no EV support (some emulators don't).
-                camera?.cameraInfo?.exposureState?.let { exposure ->
-                    if (exposure.isExposureCompensationSupported) {
-                        val step = exposure.exposureCompensationStep.toFloat()
-                        val range = exposure.exposureCompensationRange
-                        val lo = range.lower.toInt()
-                        val hi = range.upper.toInt()
-                        fun setEv(next: Int) {
-                            val clamped = next.coerceIn(lo, hi)
-                            if (clamped != evIndex) {
-                                evIndex = clamped
-                                camera?.cameraControl
-                                    ?.setExposureCompensationIndex(clamped)
-                            }
-                        }
-                        Row(
-                            modifier = Modifier.padding(top = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(16.dp),
-                        ) {
-                            EvButton(label = "-") { setEv(evIndex - 1) }
-                            Text(
-                                text = String.format(Locale.US, "exposure %+.1f", evIndex * step),
-                                color = Color.White,
-                                fontSize = 14.sp,
-                            )
-                            EvButton(label = "+") { setEv(evIndex + 1) }
-                        }
-                    }
-                }
-                // Shutter: dimmed + inert while processing (prevents
-                // duplicate captures); label reserves the line so the
-                // layout never jumps.
-                Box(
-                    modifier = Modifier
-                        .padding(top = 16.dp)
-                        .size(72.dp)
-                        .alpha(if (isProcessing) 0.35f else 1f)
-                        .background(Color.White, shape = CircleShape)
-                        .clickable(enabled = !isProcessing) {
-                            isProcessing = true
-                            capturePhoto(
-                                context,
-                                imageCapture,
-                                recipe,
-                                onFinished = { isProcessing = false },
-                                onDiagnostics = { diagnostics = it },
-                            )
-                        }
+                LooksHandle(
+                    look = recipe.name,
+                    expanded = looksExpanded,
+                    onClick = { looksExpanded = !looksExpanded },
+                    modifier = Modifier.padding(bottom = 14.dp),
                 )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(28.dp),
+                ) {
+                    HudFlip(
+                        enabled = !isProcessing,
+                        onClick = { useFront = !useFront },
+                    )
+                    // Shutter: dashed ring + amber core; dimmed + inert
+                    // while processing (prevents duplicate captures).
+                    // With a timer armed, starts the countdown instead of
+                    // firing immediately.
+                    HudShutter(
+                        enabled = !isProcessing && countdown == 0,
+                        onClick = {
+                            if (timerSeconds > 0) {
+                                countdown = timerSeconds
+                            } else {
+                                fireCapture()
+                            }
+                        },
+                    )
+                    // Spacer keeps the shutter visually centered between
+                    // flip and its mirror slot; reserves the right side.
+                    Box(modifier = Modifier.size(42.dp))
+                }
                 Text(
-                    text = if (isProcessing) "processing\u2026" else " ",
-                    color = Color.White,
-                    fontSize = 12.sp,
+                    text = when {
+                        countdown > 0 -> "$countdown"
+                        isProcessing -> "processing\u2026"
+                        else -> " "
+                    },
+                    color = HudAmber,
+                    fontSize = if (countdown > 0) 20.sp else 11.sp,
+                    fontFamily = HudText,
                     modifier = Modifier
-                        .padding(top = 6.dp)
-                        .height(16.dp),
+                        .padding(top = 8.dp)
+                        .height(24.dp),
                 )
             }
         }
@@ -481,34 +589,84 @@ fun CameraSkeleton() {
     }
 }
 
-// The mood box: describe the shot in your own words, hit Set (or the
-// keyboard's Done), and the viewfinder re-tunes. Scene words ("golden
-// hour") build a fresh look from default; correction words ("warmer",
-// "less grain") tune the look you're already on. This input is the
-// exact slot the on-device agent will occupy later -- same field,
-// smarter occupant.
+// HUD palette -- the rangefinder aesthetic (approved: amber accent,
+// JetBrains Mono, glass panels). One place to retune the whole look.
+val HudAmber = Color(0xFFFFB340)
+val HudAmberDim = HudAmber.copy(alpha = 0.55f)
+val HudGlass = Color(0xCC0E0902)
+// The HUD's voice: JetBrains Mono (bundled -- the font every approved
+// mockup rendered with; the platform monospace was anonymous). Regular
+// for readouts, Bold for the active EV tick / SET.
+val HudText = FontFamily(
+    Font(R.font.jetbrains_mono_regular, FontWeight.Normal),
+    Font(R.font.jetbrains_mono_bold, FontWeight.Bold),
+)
+
+// Aspect toggle values, cycled by the strip chip. The SAVED photo is
+// center-cropped to the selected ratio.
+val ASPECTS = listOf("4:3", "16:9", "1:1")
+
+// The mood command line: the exact slot the on-device agent will occupy
+// later -- same field, smarter occupant. Renders as a terminal prompt
+// (">" + blinking caret) because that's what it is: the agent's REPL.
+// Scene words ("golden hour") build a fresh look from default;
+// correction words ("warmer", "less grain") tune the active look.
 @Composable
-fun MoodRow(input: String, onInput: (String) -> Unit, onApply: () -> Unit) {
+fun MoodCommandLine(
+    input: String,
+    onInput: (String) -> Unit,
+    onApply: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     Row(
+        modifier = modifier
+            .background(HudGlass, RoundedCornerShape(4.dp))
+            .border(1.dp, HudAmberDim, RoundedCornerShape(4.dp))
+            .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        OutlinedTextField(
-            value = input,
-            onValueChange = onInput,
-            modifier = Modifier.width(250.dp),
-            singleLine = true,
-            placeholder = { Text("scene words or tweaks\u2026") },
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { onApply() }),
-            colors = TextFieldDefaults.colors(
-                focusedContainerColor = Color.White.copy(alpha = 0.92f),
-                unfocusedContainerColor = Color.White.copy(alpha = 0.92f),
-                focusedTextColor = Color.Black,
-                unfocusedTextColor = Color.Black,
-            ),
-        )
-        Button(onClick = onApply) { Text("Set") }
+        Text(">", color = HudAmber, fontFamily = HudText, fontSize = 14.sp)
+        Box(modifier = Modifier.weight(1f)) {
+            BasicTextField(
+                value = input,
+                onValueChange = onInput,
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                textStyle = TextStyle(
+                    color = Color.White,
+                    fontFamily = HudText,
+                    fontSize = 14.sp,
+                ),
+                cursorBrush = SolidColor(HudAmber),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { onApply() }),
+            )
+            if (input.isEmpty()) {
+                Text(
+                    text = "describe the shot\u2026",
+                    color = HudAmberDim,
+                    fontFamily = HudText,
+                    fontSize = 14.sp,
+                )
+            }
+        }
+        // SET -- explicit apply for thumb reach; Enter on the keyboard
+        // does the same.
+        Box(
+            modifier = Modifier
+                .background(HudAmber, RoundedCornerShape(3.dp))
+                .clickable(onClick = onApply)
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+        ) {
+            Text(
+                text = "SET",
+                color = Color(0xFF17120A),
+                fontFamily = HudText,
+                fontWeight = FontWeight.Bold,
+                fontSize = 12.sp,
+            )
+        }
     }
 }
 
@@ -536,19 +694,314 @@ fun PresetRow(
     }
 }
 
-// Small circular stepper for EV. Kept deliberately physical (two buttons
-// around a readout) rather than a slider: EV moves in discrete thirds,
-// and one tap = one step is what the agent's API maps to too.
+// ---- HUD components (rangefinder aesthetic) ----------------------------
+
+// Status strip: quick toggles (grid · timer · aspect) + readiness dot.
+// EV lives on the EvLadder -- it's the control, so it owns the readout.
+// Every chip is real: grid draws composition guides, timer delays the
+// shutter, aspect center-crops the SAVED photo (what you see in the
+// gallery is what the chip said).
 @Composable
-fun EvButton(label: String, onClick: () -> Unit) {
+fun StatusStrip(
+    grid: Boolean,
+    onGrid: () -> Unit,
+    timer: Int,
+    onTimer: () -> Unit,
+    aspect: String,
+    onAspect: () -> Unit,
+    ready: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .background(HudGlass, RoundedCornerShape(4.dp))
+            .border(1.dp, HudAmberDim, RoundedCornerShape(4.dp))
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        HudToggle(label = "grid", on = grid, onClick = onGrid)
+        HudToggle(
+            label = if (timer == 0) "timer" else "${timer}s",
+            on = timer != 0,
+            onClick = onTimer,
+        )
+        HudToggle(label = aspect, on = aspect != "4:3", onClick = onAspect)
+        Row(
+            modifier = Modifier.padding(start = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .background(
+                        if (ready) HudAmber else HudAmberDim,
+                        CircleShape,
+                    ),
+            )
+            Text(
+                text = if (ready) "ready" else "proc",
+                color = if (ready) HudAmber else HudAmberDim,
+                fontFamily = HudText,
+                fontSize = 11.sp,
+            )
+        }
+    }
+}
+
+// One strip chip: monospace label in a hairline box; lit when active.
+@Composable
+fun HudToggle(label: String, on: Boolean, onClick: () -> Unit) {
     Box(
         modifier = Modifier
-            .size(36.dp)
-            .background(Color.White.copy(alpha = 0.18f), CircleShape)
-            .clickable(onClick = onClick),
+            .border(
+                1.dp,
+                if (on) HudAmber else HudAmberDim,
+                RoundedCornerShape(3.dp),
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 7.dp, vertical = 3.dp),
+    ) {
+        Text(
+            text = label,
+            color = if (on) HudAmber else HudAmberDim,
+            fontFamily = HudText,
+            fontSize = 10.sp,
+        )
+    }
+}
+
+// Corner framing bracket -- ORNAMENT (user decision). It makes no
+// framing claim: the capture is wider than the preview, so no line on
+// screen corresponds to the photo's edge. Pure rangefinder flavor.
+enum class BracketCorner { TL, TR, BL, BR }
+
+@Composable
+fun Bracket(corner: BracketCorner, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .size(26.dp)
+            .drawBehind {
+                val stroke = 2.dp.toPx()
+                val w = size.width
+                val h = size.height
+                when (corner) {
+                    BracketCorner.TL -> {
+                        drawLine(HudAmberDim, Offset(0f, 0f), Offset(w, 0f), stroke)
+                        drawLine(HudAmberDim, Offset(0f, 0f), Offset(0f, h), stroke)
+                    }
+                    BracketCorner.TR -> {
+                        drawLine(HudAmberDim, Offset(w, 0f), Offset(0f, 0f), stroke)
+                        drawLine(HudAmberDim, Offset(w, 0f), Offset(w, h), stroke)
+                    }
+                    BracketCorner.BL -> {
+                        drawLine(HudAmberDim, Offset(0f, h), Offset(w, h), stroke)
+                        drawLine(HudAmberDim, Offset(0f, h), Offset(0f, 0f), stroke)
+                    }
+                    BracketCorner.BR -> {
+                        drawLine(HudAmberDim, Offset(w, h), Offset(0f, h), stroke)
+                        drawLine(HudAmberDim, Offset(w, h), Offset(w, 0f), stroke)
+                    }
+                }
+            },
+    )
+}
+
+// Center reticle -- ORNAMENT (same contract as the brackets). A visual
+// anchor for the frame; actual focus feedback is the tap ring.
+@Composable
+fun HudReticle(modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .size(54.dp)
+            .drawBehind {
+                val stroke = 1.dp.toPx()
+                val c = center
+                val r = 10.dp.toPx()
+                drawLine(
+                    HudAmberDim,
+                    Offset(c.x - r, c.y),
+                    Offset(c.x + r, c.y),
+                    stroke,
+                )
+                drawLine(
+                    HudAmberDim,
+                    Offset(c.x, c.y - r),
+                    Offset(c.x, c.y + r),
+                    stroke,
+                )
+                drawCircle(HudAmberDim, radius = r, style = Stroke(stroke))
+            },
+    )
+}
+
+// EV ladder -- the sensor-side knob, as a vertical scale instead of the
+// old -/+ stepper. Drag to scrub (drag up = brighter, one threshold of
+// travel = one discrete EV step; a fast swipe crosses several), or tap
+// a tick directly -- one tap = one step, what the agent's API maps to.
+// The active tick is brighter and longer; glow comes free from the
+// amber-on-black contrast.
+@Composable
+fun EvLadder(
+    current: Int,
+    step: Float,
+    lo: Int,
+    hi: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    // rememberUpdatedState: the drag gesture runs in a long-lived
+    // pointerInput coroutine that must see the latest current/onSelect
+    // without being restarted on every EV change (restart would drop
+    // the drag's accumulated distance mid-swipe).
+    val currentNow by rememberUpdatedState(current)
+    val selectNow by rememberUpdatedState(onSelect)
+
+    Column(
+        modifier = modifier
+            .pointerInput(Unit) {
+                var acc = 0f
+                val threshold = 24.dp.toPx()
+                detectVerticalDragGestures { _, dragAmount ->
+                    // Finger up (negative dragAmount) = brighter.
+                    acc += dragAmount
+                    while (kotlin.math.abs(acc) >= threshold) {
+                        val dir = if (acc < 0f) 1 else -1
+                        acc -= threshold * dir
+                        selectNow(currentNow + dir)
+                    }
+                }
+            },
+        horizontalAlignment = Alignment.Start,
+    ) {
+        Text(
+            text = "EV",
+            color = HudAmberDim,
+            fontFamily = HudText,
+            fontSize = 9.sp,
+            modifier = Modifier.padding(bottom = 4.dp),
+        )
+        // Window the ladder around the current index (±4 ticks): sensor
+        // ranges can be 25+ steps wide, and a full-height scale collides
+        // with the command line. Ticks top (brightest) to bottom; labels
+        // in real EV units.
+        val halfWindow = 4
+        val top = minOf(hi, current + halfWindow)
+        val bottom = maxOf(lo, current - halfWindow)
+        for (i in top downTo bottom) {
+            val active = i == current
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .clickable { onSelect(i) }
+                    .padding(vertical = 3.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(if (active) 18.dp else 10.dp)
+                        .height(if (active) 2.dp else 1.dp)
+                        .background(if (active) HudAmber else HudAmberDim),
+                )
+                Text(
+                    text = String.format(Locale.US, "%+.1f", i * step),
+                    color = if (active) HudAmber else HudAmberDim,
+                    fontFamily = HudText,
+                    fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                    fontSize = 9.sp,
+                )
+            }
+        }
+    }
+}
+
+// Looks handle: collapsed tray + always-visible active look name.
+// Tap expands the preset chips above it (auto-expanded on mood apply,
+// so the user's own chip lands where they expect it).
+@Composable
+fun LooksHandle(
+    look: String,
+    expanded: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .background(HudGlass, RoundedCornerShape(4.dp))
+            .border(1.dp, HudAmberDim, RoundedCornerShape(4.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = if (expanded) "looks \u25be" else "looks \u25b8",
+            color = HudAmberDim,
+            fontFamily = HudText,
+            fontSize = 11.sp,
+        )
+        Text(
+            text = look,
+            color = HudAmber,
+            fontFamily = HudText,
+            fontSize = 11.sp,
+        )
+    }
+}
+
+// Shutter: amber core in a glass ring with a dashed outer ring --
+// metered-release flavor. Dimmed + inert while processing.
+@Composable
+fun HudShutter(enabled: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .size(72.dp)
+            .alpha(if (enabled) 1f else 0.35f)
+            .drawBehind {
+                val c = center
+                val outer = 34.dp.toPx()
+                val inner = 26.dp.toPx()
+                drawCircle(
+                    HudGlass,
+                    radius = outer,
+                    style = Stroke(2.dp.toPx()),
+                )
+                drawCircle(
+                    HudAmberDim,
+                    radius = outer + 4.dp.toPx(),
+                    style = Stroke(
+                        1.5.dp.toPx(),
+                        pathEffect = PathEffect.dashPathEffect(
+                            floatArrayOf(10f, 8f),
+                        ),
+                    ),
+                )
+                drawCircle(HudAmber, radius = inner)
+            }
+            .clickable(enabled = enabled, onClick = onClick),
+    )
+}
+
+// Flip: glass square, monospace label. Inert while processing --
+// rebinding the session under an active capture would kill the photo.
+@Composable
+fun HudFlip(enabled: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .size(42.dp)
+            .alpha(if (enabled) 1f else 0.35f)
+            .background(HudGlass, RoundedCornerShape(4.dp))
+            .border(1.dp, HudAmberDim, RoundedCornerShape(4.dp))
+            .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, color = Color.White, fontSize = 18.sp)
+        Text(
+            text = "flip",
+            color = HudAmber,
+            fontFamily = HudText,
+            fontSize = 11.sp,
+        )
     }
 }
 
@@ -562,6 +1015,7 @@ private fun capturePhoto(
     context: Context,
     imageCapture: ImageCapture,
     recipe: LookRecipe,
+    aspect: Float,
     onFinished: () -> Unit,
     onDiagnostics: (String) -> Unit,
 ) {
@@ -594,7 +1048,14 @@ private fun capturePhoto(
                         val lookStart = System.nanoTime()
                         val processed = LookLab.apply(upright, recipe)
                         val lookMs = (System.nanoTime() - lookStart) / 1_000_000
-                        saveToGallery(context, processed, "APERTURE_$timestamp.jpg")
+                        // Aspect toggle: center-crop the SAVED photo to
+                        // the selected ratio. Done after the look so the
+                        // crop runs on final pixels (and only when the
+                        // ratio actually differs -- createBitmap can
+                        // return the source unchanged).
+                        val framed = centerCrop(processed, aspect)
+                        saveToGallery(context, framed, "APERTURE_$timestamp.jpg")
+                        if (framed !== processed) framed.recycle()
                         processed.recycle()
                         cacheFile.delete()
                         val totalMs = (System.nanoTime() - pipeStart) / 1_000_000
@@ -626,6 +1087,24 @@ private fun capturePhoto(
             }
         }
     )
+}
+
+// Center-crop a bitmap to the target aspect ratio (width/height).
+// Returns the SOURCE unchanged when it already matches (no alloc, no
+// copy) -- the common case for the default 4:3 sensor output.
+private fun centerCrop(source: Bitmap, aspect: Float): Bitmap {
+    val w = source.width
+    val h = source.height
+    val current = w.toFloat() / h
+    if (kotlin.math.abs(current - aspect) < 0.01f) return source
+    val (cropW, cropH) = if (current > aspect) {
+        (h * aspect).toInt() to h
+    } else {
+        w to (w / aspect).toInt()
+    }
+    val x = (w - cropW) / 2
+    val y = (h - cropH) / 2
+    return Bitmap.createBitmap(source, x, y, cropW, cropH)
 }
 
 // TEACHING NOTE -- EXIF rotation: the camera sensor is landscape; the JPEG
