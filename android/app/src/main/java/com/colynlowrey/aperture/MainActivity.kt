@@ -17,6 +17,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -178,10 +179,19 @@ fun CameraSkeleton() {
 
     val applyMood = {
         val text = moodInput.trim()
+        // On-device iteration aid: toasts vanish in ~2s and are hard to
+        // read from screenshots, so every apply also lands in logcat
+        // (adb logcat -s Aperture). Debug-only noise, no user impact.
+        Log.d("Aperture", "applyMood invoked: text='$text'")
         if (text.isNotEmpty()) {
             // Scene words build fresh from default; correction words
             // nudge whatever recipe is active (MoodMapper contract v2).
             val result = MoodMapper.map(text, recipe)
+            Log.d(
+                "Aperture",
+                "  map -> matched=${result.matched} fromScene=${result.fromScene} " +
+                    "name=${result.recipe.name} looksExpanded=$looksExpanded"
+            )
             if (result.matched.isEmpty()) {
                 Toast.makeText(
                     context,

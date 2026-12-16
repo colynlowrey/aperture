@@ -63,9 +63,14 @@ object MoodMapper {
         var work = t
         val corrections = mutableListOf<Correction>()
         for (c in CORRECTIONS) {
-            val key = c.keys.firstOrNull { work.contains(it) } ?: continue
-            work = work.replace(key, " ")
-            corrections += c
+            var hit = false
+            for (key in c.keys) {
+                if (work.contains(key)) {
+                    work = work.replace(key, " ")
+                    hit = true
+                }
+            }
+            if (hit) corrections += c
         }
 
         // Scene cues run on whatever text is left.
