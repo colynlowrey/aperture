@@ -54,7 +54,7 @@ object MoodMapper {
      *   DEFAULT.
      */
     fun map(text: String, current: LookRecipe): MoodResult {
-        val t = text.lowercase().trim()
+        val t = normalize(text.lowercase().trim())
         if (t.isEmpty()) return MoodResult(current, emptyList(), false)
 
         // Corrections are checked FIRST and their matched span is
@@ -191,55 +191,137 @@ object MoodMapper {
         },
     )
 
+    // Spoken phrasing -> canonical direction words. Whole-word rewrites
+    // only ("additional" never becomes "itional"), multi-word phrases
+    // first so "get rid of" wins over any single word.
+    private val REWRITES = listOf(
+        "get rid of" to "less",
+        "take out" to "less",
+        "add" to "more",
+        "put" to "more",
+        "increase" to "more",
+        "boost" to "more",
+        "raise" to "more",
+        "bump" to "more",
+        "extra" to "more",
+        "remove" to "less",
+        "reduce" to "less",
+        "kill" to "less",
+        "drop" to "less",
+    )
+
+    // Words people say that carry no matching meaning of their own.
+    // Stripped AFTER the rewrites, so "add the grain" -> "more the
+    // grain" -> "more grain". Kept off any word that appears inside a
+    // scene or correction key ("and" would break "black and white").
+    private val FILLERS = listOf(
+        "a little bit of", "a bit of", "little bit", "bit of",
+        "a little", "i'd like", "id like", "i want", "can you",
+        "could you", "give me", "gimme", "please", "make it",
+        "the", "a", "some",
+    )
+
+    /**
+     * The keys below are canonical phrases; this rewrites how people
+     * actually ask onto them: "add grain" -> "more grain", "remove the
+     * grain" -> "less grain", "i want grain" -> "grain". Mechanical
+     * and bounded on purpose -- the future on-device model replaces
+     * THIS layer, not the contract it serves.
+     */
+    private fun normalize(text: String): String {
+        var s = text
+        for ((from, to) in REWRITES) {
+            s = Regex("\\b$from\\b").replace(s, to)
+        }
+        for (f in FILLERS) {
+            s = Regex("\\b$f\\b").replace(s, " ")
+        }
+        return s.replace(Regex("\\s+"), " ").trim()
+    }
+
     // Corrections nudge the CURRENT recipe. Deltas come from the
     // feedback-handling table (half the scene's strength), keys are
     // ordered longest-first so specific phrases win their substring.
+    // Bare topic words ("grain", "clarity") sit LAST in their list and
+    // only where the opposite direction can't be confused: "less grain"
+    // is caught by the earlier grain-down correction first, so the bare
+    // key can't flip it.
     private val CORRECTIONS = listOf(
-        Correction(listOf("not warm enough", "warm it up", "more warmth", "warmer"), "warmth up") { r ->
-            r.copy(warmth = (r.warmth + 0.04f).coerceAtMost(0.25f))
-        },
-        Correction(listOf("too warm", "less warm", "cool it down", "cooler"), "warmth down") { r ->
-            r.copy(warmth = (r.warmth - 0.04f).coerceAtLeast(-0.15f))
-        },
-        Correction(listOf("no grain", "remove the grain", "less grain", "too grainy"), "grain down") { r ->
-            r.copy(grain = (r.grain - 0.15f).coerceAtLeast(0f))
-        },
-        Correction(listOf("more grain", "needs texture", "grainier"), "grain up") { r ->
-            r.copy(grain = (r.grain + 0.15f).coerceAtMost(1f))
-        },
-        Correction(listOf("too punchy", "too harsh", "less contrast", "harsh contrast"), "contrast down") { r ->
-            r.copy(contrast = (r.contrast - 0.04f).coerceAtLeast(0.85f))
-        },
-        Correction(listOf("flat", "needs pop", "more contrast", "needs contrast"), "contrast up") { r ->
+        Correction(
+            listOf("not warm enough", "more warmth", "warm it up", "more warm", "too cold", "warmer"),
+            "warmth up",
+        ) { r -> r.copy(warmth = (r.warmth + 0.04f).coerceAtMost(0.25f)) },
+        Correction(
+            listOf("cool it down", "less warm", "too warm", "too hot", "cooler", "colder"),
+            "warmth down",
+        ) { r -> r.copy(warmth = (r.warmth - 0.04f).coerceAtLeast(-0.15f)) },
+        Correction(
+            listOf("remove the grain", "too much grain", "less grain", "too grainy", "no grain"),
+            "grain down",
+        ) { r -> r.copy(grain = (r.grain - 0.15f).coerceAtLeast(0f)) },
+        Correction(
+            listOf("needs texture", "more texture", "more grain", "grainier", "grain"),
+            "grain up",
+        ) { r -> r.copy(grain = (r.grain + 0.15f).coerceAtMost(1f)) },
+        Correction(
+            listOf(
+                "too much contrast", "harsh contrast", "less contrast",
+                "less clarity", "too punchy", "too harsh",
+            ),
+            "contrast down",
+        ) { r -> r.copy(contrast = (r.contrast - 0.04f).coerceAtLeast(0.85f)) },
+        Correction(
+            listOf("needs contrast", "more contrast", "needs pop", "more pop", "flat"),
+            "contrast up",
+        ) { r ->
             r.copy(
                 contrast = (r.contrast + 0.04f).coerceAtMost(1.35f),
                 local = (r.local + 0.05f).coerceAtMost(0.6f),
             )
         },
-        Correction(listOf("too saturated", "less color", "colors too loud", "mute the colors"), "color down") { r ->
-            r.copy(saturation = (r.saturation - 0.10f).coerceAtLeast(0f))
-        },
-        Correction(listOf("needs color", "more color", "more saturated"), "color up") { r ->
-            r.copy(saturation = (r.saturation + 0.10f).coerceAtMost(1.6f))
-        },
-        Correction(listOf("too soft", "needs clarity", "crisper"), "local contrast up") { r ->
+        Correction(
+            listOf(
+                "too much saturation", "colors too loud", "mute the colors",
+                "too saturated", "mute colors", "less color",
+            ),
+            "color down",
+        ) { r -> r.copy(saturation = (r.saturation - 0.10f).coerceAtLeast(0f)) },
+        Correction(
+            listOf("more saturation", "more saturated", "needs color", "more color"),
+            "color up",
+        ) { r -> r.copy(saturation = (r.saturation + 0.10f).coerceAtMost(1.6f)) },
+        Correction(
+            listOf("needs clarity", "more clarity", "too soft", "clarity", "crisp", "sharp"),
+            "local contrast up",
+        ) { r ->
             // Never reach for sharpening -- local contrast is the
-            // honest way to make something read as crisp.
+            // honest way to make something read as crisp. ("sharp" is
+            // read as this nudge, so "sharper"/"sharpen" land here too
+            // -- the teaching point writes itself.)
             r.copy(local = (r.local + 0.08f).coerceAtMost(0.6f))
         },
-        Correction(listOf("blacks are muddy", "muddy blacks"), "deeper blacks") { r ->
+        Correction(
+            listOf("blacks are muddy", "muddy shadows", "muddy blacks"),
+            "deeper blacks",
+        ) { r ->
             r.copy(
                 blacks = (r.blacks - 0.008f).coerceAtLeast(0f),
                 lift = (r.lift - 0.015f).coerceAtLeast(0f),
             )
         },
-        Correction(listOf("shadows too dead", "lift the shadows"), "lifted shadows") { r ->
+        Correction(
+            listOf("shadows too dead", "lift the shadows", "lift shadows"),
+            "lifted shadows",
+        ) { r ->
             r.copy(
                 lift = (r.lift + 0.02f).coerceAtMost(0.15f),
                 blacks = (r.blacks - 0.005f).coerceAtLeast(0f),
             )
         },
-        Correction(listOf("too dark", "too dim", "underexposed"), "lifted shadows") { r ->
+        Correction(
+            listOf("underexposed", "too dark", "too dim"),
+            "lifted shadows",
+        ) { r ->
             // "Too dark" on the LOOK side: recover shadow detail. (The
             // exposure row is the sensor-side answer; both exist.)
             r.copy(
@@ -247,7 +329,10 @@ object MoodMapper {
                 blacks = (r.blacks - 0.005f).coerceAtLeast(0f),
             )
         },
-        Correction(listOf("too bright", "overexposed", "blown out"), "deeper blacks") { r ->
+        Correction(
+            listOf("blown out", "too bright", "overexposed"),
+            "deeper blacks",
+        ) { r ->
             r.copy(
                 blacks = (r.blacks + 0.008f).coerceAtMost(0.15f),
                 lift = (r.lift - 0.015f).coerceAtLeast(0f),
