@@ -3,3 +3,14 @@ look-lab/samples/*
 !look-lab/samples/.gitkeep
 look-lab/out/*
 !look-lab/out/.gitkeep
+
+# Kotlin/Gradle build state
+.kotlin/
+
+# OS files
+Thumbs.db
+.DS_Store
+
+# Editor folders
+.vscode/
+.idea/

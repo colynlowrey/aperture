@@ -100,7 +100,9 @@ import kotlin.math.roundToInt
 //   * capture: raw JPEG -> LookLab.apply(full recipe) -> MediaStore
 //     so the saved photo matches what the viewfinder showed (plus the
 //     two stages previews can't render: local contrast + grain)
-//   * MoodMapper: free text -> recipe; applied moods get their own chip
+//   * MoodMapper: free text + current recipe -> new recipe (scene
+//     words build fresh from default, correction words nudge the
+//     active look); applied moods get their own chip
 //   * tap-to-focus + shutter busy-state (slice 4); LookLab banded memory
 //     path + largeHeap so 12MP photos don't OOM (slice 4)
 
@@ -177,19 +179,26 @@ fun CameraSkeleton() {
     val applyMood = {
         val text = moodInput.trim()
         if (text.isNotEmpty()) {
-            val result = MoodMapper.map(text)
-            moodRecipe = result.recipe
-            recipe = result.recipe
-            looksExpanded = true
-            Toast.makeText(
-                context,
-                if (result.matched.isEmpty()) {
-                    "No mood words recognized -- kept the default look"
-                } else {
-                    "Mood applied: ${result.matched.joinToString(" + ")}"
-                },
-                Toast.LENGTH_SHORT
-            ).show()
+            // Scene words build fresh from default; correction words
+            // nudge whatever recipe is active (MoodMapper contract v2).
+            val result = MoodMapper.map(text, recipe)
+            if (result.matched.isEmpty()) {
+                Toast.makeText(
+                    context,
+                    "No mood words recognized -- kept the current look",
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                moodRecipe = result.recipe
+                recipe = result.recipe
+                looksExpanded = true
+                val verb = if (result.fromScene) "Mood applied" else "Adjusted"
+                Toast.makeText(
+                    context,
+                    "$verb: ${result.matched.joinToString(" + ")}",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
         }
     }
 
@@ -463,9 +472,11 @@ fun CameraSkeleton() {
 }
 
 // The mood box: describe the shot in your own words, hit Set (or the
-// keyboard's Done), and the viewfinder re-tunes. This input is the exact
-// slot the on-device agent will occupy later -- same field, smarter
-// occupant.
+// keyboard's Done), and the viewfinder re-tunes. Scene words ("golden
+// hour") build a fresh look from default; correction words ("warmer",
+// "less grain") tune the look you're already on. This input is the
+// exact slot the on-device agent will occupy later -- same field,
+// smarter occupant.
 @Composable
 fun MoodRow(input: String, onInput: (String) -> Unit, onApply: () -> Unit) {
     Row(
@@ -477,7 +488,7 @@ fun MoodRow(input: String, onInput: (String) -> Unit, onApply: () -> Unit) {
             onValueChange = onInput,
             modifier = Modifier.width(250.dp),
             singleLine = true,
-            placeholder = { Text("describe the mood\u2026") },
+            placeholder = { Text("scene words or tweaks\u2026") },
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { onApply() }),
             colors = TextFieldDefaults.colors(
