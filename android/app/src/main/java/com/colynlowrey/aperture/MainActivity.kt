@@ -20,6 +20,7 @@ import android.provider.MediaStore
 import android.util.Log
 import android.widget.Toast
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -43,6 +44,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -79,6 +81,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
@@ -348,7 +351,28 @@ fun CameraSkeleton() {
     }
 
     if (hasPermission) {
-        Box(modifier = Modifier.fillMaxSize()) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            // ---- Aspect FRAME: the screen region the selected ratio
+            // keeps. The screen is narrower than every supported ratio,
+            // so the frame is a centered horizontal band whose height
+            // animates between ratios. 4:3 (native default) = full
+            // screen -> no mask, the approved full-bleed viewfinder;
+            // 16:9 / 1:1 crop in and the scrim shows exactly what the
+            // centerCrop() on the saved photo is cutting. Width-
+            // anchored, so the frame always spans edge to edge and the
+            // reticle (screen center) stays inside it.
+            val screenH = maxHeight
+            val frameH by animateDpAsState(
+                targetValue = when (ASPECTS[aspectIndex]) {
+                    "16:9" -> maxWidth * 9f / 16f
+                    "1:1" -> maxWidth
+                    else -> screenH
+                },
+                animationSpec = tween(280),
+                label = "aspectFrame",
+            )
+            val frameTop = (screenH - frameH) / 2
+
             AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
 
             // Tap anywhere on the preview to focus + meter there. The
@@ -371,6 +395,35 @@ fun CameraSkeleton() {
                     }
             )
 
+            // ---- Aspect mask: dim everything the selected crop cuts.
+            // The preview stays full-bleed underneath (Option B); the
+            // scrim is what makes the ratio change visible on screen --
+            // it shows the same center crop centerCrop() applies to the
+            // saved photo. Bands are sized from the ANIMATED frame, so
+            // at 4:3 they have zero height (nothing drawn) and ratio
+            // changes slide instead of popping. Placed BEFORE the focus
+            // ring so a tap outside the frame still acks visibly.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawBehind {
+                        val scrim = Color.Black.copy(alpha = 0.62f)
+                        val ft = frameTop.toPx()
+                        val fb = ft + frameH.toPx()
+                        val w = size.width
+                        if (ft > 0f) {
+                            drawRect(scrim, size = Size(w, ft))
+                        }
+                        if (fb < size.height) {
+                            drawRect(
+                                scrim,
+                                topLeft = Offset(0f, fb),
+                                size = Size(w, size.height - fb),
+                            )
+                        }
+                    },
+            )
+
             // Brief white ring where you tapped -- the visual ack that
             // focus was requested (result lands a beat later).
             focusRing?.let { pos ->
@@ -390,7 +443,9 @@ fun CameraSkeleton() {
                 )
             }
 
-            // ---- Quick toggle: composition grid (thirds guides) ----
+            // ---- Quick toggle: composition grid (thirds guides).
+            // Guides live INSIDE the aspect frame, so they describe
+            // the crop you'll actually save (full screen at 4:3). ----
             if (showGrid) {
                 Box(
                     modifier = Modifier
@@ -398,11 +453,12 @@ fun CameraSkeleton() {
                         .drawBehind {
                             val stroke = 1.dp.toPx()
                             val w = size.width
-                            val h = size.height
+                            val ft = frameTop.toPx()
+                            val fh = frameH.toPx()
                             for (i in 1..2) {
                                 val x = w * i / 3f
-                                val y = h * i / 3f
-                                drawLine(HudAmberDim, Offset(x, 0f), Offset(x, h), stroke)
+                                val y = ft + fh * i / 3f
+                                drawLine(HudAmberDim, Offset(x, ft), Offset(x, ft + fh), stroke)
                                 drawLine(HudAmberDim, Offset(0f, y), Offset(w, y), stroke)
                             }
                         },
@@ -461,22 +517,28 @@ fun CameraSkeleton() {
             }
 
             // ---- HUD: framing brackets + reticle (ORNAMENT -- they make
-            // no framing claim; the capture is wider than the preview) ----
+            // no framing claim; the capture is wider than the preview).
+            // Positions derive from the animated aspect frame: at 4:3
+            // they sit at their approved ornament spots (y=150 / -170);
+            // when a crop is active they snap to the frame's corners so
+            // the HUD visibly tracks the ratio change. ----
+            val bracketTopY = maxOf(150.dp, frameTop)
+            val bracketBottomY = -maxOf(170.dp, frameTop)
             Bracket(
                 BracketCorner.TL,
-                Modifier.align(Alignment.TopStart).offset(x = 14.dp, y = 150.dp),
+                Modifier.align(Alignment.TopStart).offset(x = 14.dp, y = bracketTopY),
             )
             Bracket(
                 BracketCorner.TR,
-                Modifier.align(Alignment.TopEnd).offset(x = (-14).dp, y = 150.dp),
+                Modifier.align(Alignment.TopEnd).offset(x = (-14).dp, y = bracketTopY),
             )
             Bracket(
                 BracketCorner.BL,
-                Modifier.align(Alignment.BottomStart).offset(x = 14.dp, y = (-170).dp),
+                Modifier.align(Alignment.BottomStart).offset(x = 14.dp, y = bracketBottomY),
             )
             Bracket(
                 BracketCorner.BR,
-                Modifier.align(Alignment.BottomEnd).offset(x = (-14).dp, y = (-170).dp),
+                Modifier.align(Alignment.BottomEnd).offset(x = (-14).dp, y = bracketBottomY),
             )
             HudReticle(Modifier.align(Alignment.Center))
 
@@ -603,7 +665,8 @@ val HudText = FontFamily(
 )
 
 // Aspect toggle values, cycled by the strip chip. The SAVED photo is
-// center-cropped to the selected ratio.
+// center-cropped to the selected ratio AND the viewfinder masks to the
+// same frame (animated), so the screen shows the crop before you shoot.
 val ASPECTS = listOf("4:3", "16:9", "1:1")
 
 // The mood command line: the exact slot the on-device agent will occupy
@@ -699,8 +762,8 @@ fun PresetRow(
 // Status strip: quick toggles (grid · timer · aspect) + readiness dot.
 // EV lives on the EvLadder -- it's the control, so it owns the readout.
 // Every chip is real: grid draws composition guides, timer delays the
-// shutter, aspect center-crops the SAVED photo (what you see in the
-// gallery is what the chip said).
+// shutter, aspect center-crops the SAVED photo AND masks the viewfinder
+// to the same frame (what you see in the gallery is what the chip said).
 @Composable
 fun StatusStrip(
     grid: Boolean,
@@ -866,9 +929,16 @@ fun EvLadder(
                 detectVerticalDragGestures { _, dragAmount ->
                     // Finger up (negative dragAmount) = brighter.
                     acc += dragAmount
+                    Log.d("Aperture", "ev-drag: amount=$dragAmount acc=$acc")
                     while (kotlin.math.abs(acc) >= threshold) {
                         val dir = if (acc < 0f) 1 else -1
-                        acc -= threshold * dir
+                        // Consume the threshold in the direction of the
+                        // drag -- `+=` keeps acc shrinking toward zero.
+                        // (`-=` ran away: |acc| grew every iteration and
+                        // spun the main thread until the system killed
+                        // the app.)
+                        acc += threshold * dir
+                        Log.d("Aperture", "ev-drag: step dir=$dir -> ${currentNow + dir}")
                         selectNow(currentNow + dir)
                     }
                 }
