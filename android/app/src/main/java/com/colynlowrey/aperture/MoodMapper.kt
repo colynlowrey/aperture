@@ -182,7 +182,13 @@ object MoodMapper {
         Scene(listOf("clean", "smooth", "digital", "pristine"), "no grain") { r ->
             r.copy(grain = 0f, local = (r.local - 0.10f).coerceAtLeast(0f))
         },
-        Scene(listOf("black and white", "b&w", "monochrome", "desaturat"), "monochrome") { r ->
+        Scene(
+            listOf(
+                "black and white", "black & white", "b&w", "monochrome",
+                "desaturat", "grayscale", "greyscale",
+            ),
+            "monochrome"
+        ) { r ->
             r.copy(
                 saturation = 0f,
                 blacks = (r.blacks + 0.015f).coerceAtMost(0.15f),
@@ -245,6 +251,12 @@ object MoodMapper {
         for ((from, to) in REWRITES) {
             s = Regex("\\b$from\\b").replace(s, to)
         }
+        // Singular "black" behaves like "blacks" -- "more black" is how
+        // people actually say it (user report 2026-12-18: "more black"
+        // -> no mood words recognized). The lookahead keeps the
+        // monochrome scene key intact: corrections match BEFORE scenes,
+        // so a blanket rewrite would silently kill "black and white".
+        s = Regex("\\bblack\\b(?!\\s+(?:and|&)\\s+white)").replace(s, "blacks")
         for (f in FILLERS) {
             s = Regex("\\b$f\\b").replace(s, " ")
         }
@@ -290,11 +302,27 @@ object MoodMapper {
     // key can't flip it.
     private val CORRECTIONS = listOf(
         Correction(
-            listOf("not warm enough", "more warmth", "warm it up", "more warm", "too cold", "warmer"),
+            listOf(
+                "not warm enough", "more warmth", "warm it up", "more warm",
+                "too cold", "warmer",
+                // Hue words on the warm axis (color scan 2026-12-18):
+                // red/orange/yellow/gold ride warmth up, "less blue" is
+                // the same direction. Directional keys ONLY -- a bare
+                // "yellow" would claim "less yellow" before the down
+                // row runs (the bare-grain ordering trap).
+                "more red", "redder", "more orange", "more yellow",
+                "yellower", "more gold", "less blue", "too blue",
+            ),
             "warmth up",
         ) { r -> r.copy(warmth = (r.warmth + 0.04f).coerceAtMost(0.25f)) },
         Correction(
-            listOf("cool it down", "less warm", "too warm", "too hot", "cooler", "colder"),
+            listOf(
+                "cool it down", "less warm", "too warm", "too hot",
+                "cooler", "colder",
+                // Cool-axis hue words (mirror of the row above).
+                "more blue", "bluer", "less red", "less orange",
+                "less yellow", "too red", "too yellow",
+            ),
             "warmth down",
         ) { r -> r.copy(warmth = (r.warmth - 0.04f).coerceAtLeast(-0.15f)) },
         Correction(
@@ -313,9 +341,35 @@ object MoodMapper {
             "contrast down",
         ) { r -> r.copy(contrast = (r.contrast - 0.04f).coerceAtLeast(0.85f)) },
         Correction(
+            listOf(
+                "less white", "less whites", "duller whites", "whites down",
+            ),
+            "whites down",
+        ) { r -> r.copy(contrast = (r.contrast - 0.04f).coerceAtLeast(0.85f)) },
+        Correction(
             listOf("needs contrast", "more contrast", "needs pop", "more pop", "flat", "contrast"),
             "contrast up",
         ) { r ->
+            r.copy(
+                contrast = (r.contrast + 0.04f).coerceAtMost(1.35f),
+                local = (r.local + 0.05f).coerceAtMost(0.6f),
+            )
+        },
+        Correction(
+            listOf(
+                "more white", "more whites", "whiter",
+                "whites up", "brighter whites",
+            ),
+            "whites up",
+        ) { r ->
+            // "More white" = the highlight end pops (user choice
+            // 2026-12-18: brighter whites, NOT white balance). Same
+            // bend as contrast up: contrast expands around mid gray,
+            // so the bright end rises -- the symmetric opposite of
+            // "more black" deepening shadows. Directional keys ONLY,
+            // never a bare "white": corrections match before scenes,
+            // so a bare key would swallow the first word of the
+            // "black and white" monochrome scene.
             r.copy(
                 contrast = (r.contrast + 0.04f).coerceAtMost(1.35f),
                 local = (r.local + 0.05f).coerceAtMost(0.6f),
@@ -348,7 +402,7 @@ object MoodMapper {
         Correction(
             listOf(
                 "shadows too dead", "lift the shadows", "lift shadows",
-                "lift blacks", "less blacks",
+                "lift blacks", "less blacks", "too blacks",
             ),
             "lifted shadows",
         ) { r ->

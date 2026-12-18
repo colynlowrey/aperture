@@ -64,4 +64,9 @@ dependencies {
     // transitively, whose native lib is also 4 KB-aligned (same warning
     // as camera-core above). Pin to the rebuilt 1.1.0.
     implementation("androidx.graphics:graphics-path:1.1.0")
+
+    // JVM unit tests: the mood-mapper phrase battery (every historical
+    // on-device regression + the hue coverage) runs in milliseconds
+    // with no device attached.
+    testImplementation("junit:junit:4.13.2")
 }
