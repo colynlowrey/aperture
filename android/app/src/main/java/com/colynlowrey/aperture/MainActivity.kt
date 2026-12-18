@@ -96,6 +96,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.delay
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -110,8 +111,8 @@ import kotlin.math.roundToInt
 //     the active name, shutter + flip sit at the bottom
 //   * EV ladder (left edge) replaces the -/+ stepper; status strip up top
 //     shows look / EV / ready-proc -- real values only, no fake telemetry
-//   * corner brackets + center reticle are ORNAMENT (user decision: they
-//     make no framing claim -- the capture is wider than the preview)
+//   * crop ticks straddle the cut line at each corner (Fix 1) -- the
+//     line is the photo's edge; the reticle is its center
 //   * Tier 3 furniture (info stack, frame counter, AF-L) deferred
 //
 // TEACHING NOTE -- walking skeleton, slice 5: VALIDATION INSTRUMENTATION.
@@ -324,21 +325,35 @@ fun CameraSkeleton() {
         }, ContextCompat.getMainExecutor(context))
     }
 
-    // Aspect chips: ratios the SAVED photo is center-cropped to.
-    val aspectRatio = when (ASPECTS[aspectIndex]) {
-        "16:9" -> 16f / 9f
+    // Aspect chips: the shape of the SAVED photo, as PORTRAIT
+    // width/height (the phone is held upright -- "4:3" means 3 wide
+    // x 4 tall). The old code passed the landscape fraction (4/3);
+    // centerCrop() then saw the upright portrait bitmap as "wrong
+    // shape" and sliced a landscape strip out of it -- the wide-strip
+    // save bug found in code review (2026-12-18).
+    val photoAspect = when (ASPECTS[aspectIndex]) {
+        "16:9" -> 9f / 16f
         "1:1" -> 1f
-        else -> 4f / 3f
+        else -> 3f / 4f
     }
 
     // Capture launcher, shared by the immediate shutter and the timer.
     val fireCapture = {
         isProcessing = true
+        // Screen fraction (w/h) of the real preview surface, read at
+        // fire time. The preview is FILL_CENTER: it covers the box and
+        // cuts the sensor's SIDES, so centerCrop() needs this to
+        // reconstruct exactly the region visible inside the frame --
+        // the whole basis of the honest viewfinder (Option B).
+        val sw = previewView.width
+        val sh = previewView.height
+        val screenAspect = if (sw > 0 && sh > 0) sw.toFloat() / sh else 1f
         capturePhoto(
             context,
             imageCapture,
             recipe,
-            aspectRatio,
+            photoAspect,
+            screenAspect,
             onFinished = { isProcessing = false },
             onDiagnostics = { diagnostics = it },
             onSaved = { uri ->
@@ -368,22 +383,24 @@ fun CameraSkeleton() {
 
     if (hasPermission) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            // ---- Aspect FRAME: the screen region the selected ratio
-            // keeps. The screen is narrower than every supported ratio,
-            // so the frame is a centered horizontal band whose height
-            // animates between ratios. 4:3 (native default) = full
-            // screen -> no mask, the approved full-bleed viewfinder;
-            // 16:9 / 1:1 crop in and the scrim shows exactly what the
-            // centerCrop() on the saved photo is cutting. Width-
-            // anchored, so the frame always spans edge to edge and the
-            // reticle (screen center) stays inside it.
+            // ---- Aspect FRAME (Option B honesty): the exact screen
+            // region the SAVED photo will occupy. The preview stays
+            // full-bleed underneath; everything outside this rect is
+            // extra scene that never reaches the file. Width-anchored
+            // (centerCrop() starts from the sensor width the
+            // FILL_CENTER preview shows), so the frame spans edge to
+            // edge and the reticle (screen center) is the photo's
+            // center. Height = width x the PORTRAIT ratio: 4:3 ->
+            // w*4/3, 16:9 -> w*16/9, 1:1 -> w -- all bands, so the
+            // amber cut lines always exist (no more blind 4:3).
             val screenH = maxHeight
+            val frameRatio = when (ASPECTS[aspectIndex]) {
+                "16:9" -> 16f / 9f
+                "1:1" -> 1f
+                else -> 4f / 3f
+            }
             val frameH by animateDpAsState(
-                targetValue = when (ASPECTS[aspectIndex]) {
-                    "16:9" -> maxWidth * 9f / 16f
-                    "1:1" -> maxWidth
-                    else -> screenH
-                },
+                targetValue = (maxWidth * frameRatio).coerceAtMost(screenH),
                 animationSpec = tween(280),
                 label = "aspectFrame",
             )
@@ -411,14 +428,14 @@ fun CameraSkeleton() {
                     }
             )
 
-            // ---- Aspect mask: dim everything the selected crop cuts.
-            // The preview stays full-bleed underneath (Option B); the
-            // scrim is what makes the ratio change visible on screen --
-            // it shows the same center crop centerCrop() applies to the
-            // saved photo. Bands are sized from the ANIMATED frame, so
-            // at 4:3 they have zero height (nothing drawn) and ratio
-            // changes slide instead of popping. Placed BEFORE the focus
-            // ring so a tap outside the frame still acks visibly.
+            // ---- Aspect mask (Option B): dim everything the crop
+            // cuts and draw the amber CUT LINES where the saved
+            // photo's top/bottom edges land. The preview stays
+            // full-bleed underneath (the look the mockup approved);
+            // bands are sized from the ANIMATED frame, so ratio
+            // changes slide and the lines travel with the ticks.
+            // Placed BEFORE the focus ring so a tap outside the frame
+            // still acks visibly.
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -427,8 +444,10 @@ fun CameraSkeleton() {
                         val ft = frameTop.toPx()
                         val fb = ft + frameH.toPx()
                         val w = size.width
+                        val line = 1.5.dp.toPx()
                         if (ft > 0f) {
                             drawRect(scrim, size = Size(w, ft))
+                            drawLine(HudAmber, Offset(0f, ft), Offset(w, ft), line)
                         }
                         if (fb < size.height) {
                             drawRect(
@@ -436,6 +455,7 @@ fun CameraSkeleton() {
                                 topLeft = Offset(0f, fb),
                                 size = Size(w, size.height - fb),
                             )
+                            drawLine(HudAmber, Offset(0f, fb), Offset(w, fb), line)
                         }
                     },
             )
@@ -461,7 +481,8 @@ fun CameraSkeleton() {
 
             // ---- Quick toggle: composition grid (thirds guides).
             // Guides live INSIDE the aspect frame, so they describe
-            // the crop you'll actually save (full screen at 4:3). ----
+            // the crop you'll actually save (the band, at every
+            // ratio now). ----
             if (showGrid) {
                 Box(
                     modifier = Modifier
@@ -512,7 +533,7 @@ fun CameraSkeleton() {
             )
 
             // Slice 5: diagnostics line -- last capture's real numbers.
-            // Debug builds only; sits beside the top bracket, non-clickable
+            // Debug builds only; sits just above the top cut line, non-clickable
             // so taps fall through to the focus layer underneath.
             if (isDebugBuild) {
                 diagnostics?.let { line ->
@@ -532,29 +553,30 @@ fun CameraSkeleton() {
                 }
             }
 
-            // ---- HUD: framing brackets + reticle (ORNAMENT -- they make
-            // no framing claim; the capture is wider than the preview).
-            // Positions derive from the animated aspect frame: at 4:3
-            // they sit at their approved ornament spots (y=150 / -170);
-            // when a crop is active they snap to the frame's corners so
-            // the HUD visibly tracks the ratio change. ----
-            val bracketTopY = maxOf(150.dp, frameTop)
-            val bracketBottomY = -maxOf(170.dp, frameTop)
-            Bracket(
-                BracketCorner.TL,
-                Modifier.align(Alignment.TopStart).offset(x = 14.dp, y = bracketTopY),
-            )
-            Bracket(
-                BracketCorner.TR,
-                Modifier.align(Alignment.TopEnd).offset(x = (-14).dp, y = bracketTopY),
-            )
-            Bracket(
-                BracketCorner.BL,
-                Modifier.align(Alignment.BottomStart).offset(x = 14.dp, y = bracketBottomY),
-            )
-            Bracket(
-                BracketCorner.BR,
-                Modifier.align(Alignment.BottomEnd).offset(x = (-14).dp, y = bracketBottomY),
+            // ---- HUD: crop ticks (Fix 1, mockup-approved) -- short
+            // strokes straddling the cut line at each corner: the line
+            // stays ONE continuous stroke (the old L-brackets drew a
+            // dimmer arm right on the line = seams at every corner),
+            // and the corners still read instantly. They slide with
+            // the animated frame; the reticle is the photo's center
+            // by construction (frame is centered). ----
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawBehind {
+                        val stroke = 2.dp.toPx()
+                        val len = 26.dp.toPx()
+                        val over = 8.dp.toPx()
+                        val inset = 14.dp.toPx()
+                        val tick = HudAmber.copy(alpha = 0.75f)
+                        val ft = frameTop.toPx()
+                        val fb = ft + frameH.toPx()
+                        val w = size.width
+                        drawLine(tick, Offset(inset, ft - over), Offset(inset, ft - over + len), stroke)
+                        drawLine(tick, Offset(w - inset, ft - over), Offset(w - inset, ft - over + len), stroke)
+                        drawLine(tick, Offset(inset, fb + over - len), Offset(inset, fb + over), stroke)
+                        drawLine(tick, Offset(w - inset, fb + over - len), Offset(w - inset, fb + over), stroke)
+                    },
             )
             HudReticle(Modifier.align(Alignment.Center))
 
@@ -606,11 +628,14 @@ fun CameraSkeleton() {
                         modifier = Modifier.padding(bottom = 10.dp),
                     )
                 }
+                // Handle rides ABOVE the bottom cut line (Fix 1): the
+                // old 14dp gap left the line crossing the handle's
+                // glass. 34dp clears it at every aspect ratio.
                 LooksHandle(
                     look = recipe.name,
                     expanded = looksExpanded,
                     onClick = { looksExpanded = !looksExpanded },
-                    modifier = Modifier.padding(bottom = 14.dp),
+                    modifier = Modifier.padding(bottom = 34.dp),
                 )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -893,44 +918,9 @@ fun HudToggle(label: String, on: Boolean, onClick: () -> Unit) {
     }
 }
 
-// Corner framing bracket -- ORNAMENT (user decision). It makes no
-// framing claim: the capture is wider than the preview, so no line on
-// screen corresponds to the photo's edge. Pure rangefinder flavor.
-enum class BracketCorner { TL, TR, BL, BR }
-
-@Composable
-fun Bracket(corner: BracketCorner, modifier: Modifier = Modifier) {
-    Box(
-        modifier = modifier
-            .size(26.dp)
-            .drawBehind {
-                val stroke = 2.dp.toPx()
-                val w = size.width
-                val h = size.height
-                when (corner) {
-                    BracketCorner.TL -> {
-                        drawLine(HudAmberDim, Offset(0f, 0f), Offset(w, 0f), stroke)
-                        drawLine(HudAmberDim, Offset(0f, 0f), Offset(0f, h), stroke)
-                    }
-                    BracketCorner.TR -> {
-                        drawLine(HudAmberDim, Offset(w, 0f), Offset(0f, 0f), stroke)
-                        drawLine(HudAmberDim, Offset(w, 0f), Offset(w, h), stroke)
-                    }
-                    BracketCorner.BL -> {
-                        drawLine(HudAmberDim, Offset(0f, h), Offset(w, h), stroke)
-                        drawLine(HudAmberDim, Offset(0f, h), Offset(0f, 0f), stroke)
-                    }
-                    BracketCorner.BR -> {
-                        drawLine(HudAmberDim, Offset(w, h), Offset(0f, h), stroke)
-                        drawLine(HudAmberDim, Offset(w, h), Offset(w, 0f), stroke)
-                    }
-                }
-            },
-    )
-}
-
-// Center reticle -- ORNAMENT (same contract as the brackets). A visual
-// anchor for the frame; actual focus feedback is the tap ring.
+// Center reticle -- the photo's CENTER (the frame is width-anchored
+// and centered, so screen center = photo center). Focus feedback is
+// the tap ring.
 @Composable
 fun HudReticle(modifier: Modifier = Modifier) {
     Box(
@@ -1143,7 +1133,8 @@ private fun capturePhoto(
     context: Context,
     imageCapture: ImageCapture,
     recipe: LookRecipe,
-    aspect: Float,
+    photoAspect: Float,
+    screenAspect: Float,
     onFinished: () -> Unit,
     onDiagnostics: (String) -> Unit,
     onSaved: (Uri?) -> Unit = {},
@@ -1152,6 +1143,10 @@ private fun capturePhoto(
     val cacheFile = File(context.cacheDir, "aperture_$timestamp.jpg")
     val options = ImageCapture.OutputFileOptions.Builder(cacheFile).build()
 
+    // Capture latency starts here: tap (or timer zero) -> sensor JPEG
+    // on disk. The diagnostics line reports this as "shutter" -- the
+    // part of the wait the user feels before any processing moves.
+    val tapStart = System.nanoTime()
     imageCapture.takePicture(
         options,
         ContextCompat.getMainExecutor(context),
@@ -1160,41 +1155,59 @@ private fun capturePhoto(
                 // Heavy work off the main thread; MediaStore write on a
                 // background thread too so the UI never hitches.
                 Thread {
+                    // TWO-PHASE CAPTURE (stock-camera feel, measured
+                    // 2026-12-18): blocking the user on the full 12MP
+                    // pipeline floors at ~1.3s no matter how fast the
+                    // stages get (shutter 343 + decode 661 + look 671
+                    // + encode 393). Stock camera apps never do that --
+                    // they show you a photo NOW and finish the final
+                    // quality behind your back. Same structure here.
                     try {
                         val pipeStart = System.nanoTime()
-                        val raw = BitmapFactory.decodeFile(cacheFile.absolutePath)
-                        // Sensor output dims -- this is the resolution the
-                        // memory path has to survive (12MP on a real phone).
-                        val captureW = raw.width
-                        val captureH = raw.height
-                        // CameraX records rotation as EXIF metadata, not in
-                        // the pixels. We re-encode, so bake it in now or the
-                        // saved photo comes out sideways.
-                        val upright = applyExifOrientation(raw, cacheFile.absolutePath)
-                        if (upright !== raw) raw.recycle()
-                        // LookLab CONSUMES its source (memory ownership --
-                        // see LookLab.kt); no upright.recycle() here.
-                        val lookStart = System.nanoTime()
-                        val processed = LookLab.apply(upright, recipe)
-                        val lookMs = (System.nanoTime() - lookStart) / 1_000_000
-                        // Aspect toggle: center-crop the SAVED photo to
-                        // the selected ratio. Done after the look so the
-                        // crop runs on final pixels (and only when the
-                        // ratio actually differs -- createBitmap can
-                        // return the source unchanged).
-                        val framed = centerCrop(processed, aspect)
+                        val shutterMs = (pipeStart - tapStart) / 1_000_000
+
+                        // PHASE 1 -- INSTANT SAVE. The sensor JPEG is
+                        // already on disk once shutterMs lands. Decode
+                        // at HALF res (inSampleSize=2), run the SAME
+                        // crop + look on the ~1.3MP result, save --
+                        // flash, thumb and viewer all fire from this
+                        // uri while the full-res version is still
+                        // cooking. Crop math is resolution-independent
+                        // (it derives from the bitmap's own dims), so
+                        // framing is identical to the final. The look
+                        // runs at half res too: the flash displays it
+                        // within 1.1x of 1:1, so grain and warmth read
+                        // the same as the final.
+                        val quickOpts =
+                            BitmapFactory.Options().apply { inSampleSize = 2 }
+                        val quickRaw = BitmapFactory.decodeFile(
+                            cacheFile.absolutePath, quickOpts
+                        )
+                        val quickUpright =
+                            applyExifOrientation(quickRaw, cacheFile.absolutePath)
+                        if (quickUpright !== quickRaw) quickRaw.recycle()
+                        val quickCropped =
+                            centerCrop(quickUpright, photoAspect, screenAspect)
+                        if (quickCropped !== quickUpright) quickUpright.recycle()
+                        val quickLookStart = System.nanoTime()
+                        // LookLab CONSUMES its source (memory ownership
+                        // -- see LookLab.kt).
+                        val quick = LookLab.apply(quickCropped, recipe)
+                        val quickLookMs =
+                            (System.nanoTime() - quickLookStart) / 1_000_000
+                        val quickW = quick.width
+                        val quickH = quick.height
                         val savedUri =
-                            saveToGallery(context, framed, "APERTURE_$timestamp.jpg")
-                        if (framed !== processed) framed.recycle()
-                        processed.recycle()
-                        cacheFile.delete()
-                        val totalMs = (System.nanoTime() - pipeStart) / 1_000_000
-                        val peakMb = LookLab.peakNativeBytes / (1024 * 1024)
-                        val line =
-                            "${captureW}x$captureH · look ${lookMs}ms · " +
-                                "total ${totalMs}ms · peak ${peakMb}MB"
+                            saveToGallery(context, quick, "APERTURE_$timestamp.jpg")
+                        quick.recycle()
+                        val readyMs = (System.nanoTime() - pipeStart) / 1_000_000
+                        Log.d(
+                            "Aperture",
+                            "quick: ${quickW}x$quickH · shutter $shutterMs · " +
+                                "look $quickLookMs · ready $readyMs",
+                        )
                         Handler(Looper.getMainLooper()).post {
-                            onDiagnostics(line)
+                            onDiagnostics("${quickW}x$quickH · ready ${readyMs}ms")
                             onSaved(savedUri)
                             Toast.makeText(
                                 context,
@@ -1202,6 +1215,86 @@ private fun capturePhoto(
                                 Toast.LENGTH_SHORT
                             ).show()
                             onFinished()
+                        }
+
+                        // PHASE 2 -- FULL-RES FINISH, same background
+                        // thread, nothing user-visible waits on it:
+                        // decode the full sensor, same crop + look at
+                        // full quality, then OVERWRITE the quick save
+                        // IN PLACE (same MediaStore uri -> flash, thumb,
+                        // viewer and the gallery app all upgrade on
+                        // their next read, no state juggling). A
+                        // failure here keeps the half-res photo -- a
+                        // valid fallback -- and only logs.
+                        if (savedUri != null) {
+                            try {
+                                val finalStart = System.nanoTime()
+                                val raw =
+                                    BitmapFactory.decodeFile(cacheFile.absolutePath)
+                                // Sensor output dims -- the resolution
+                                // the memory path has to survive.
+                                val captureW = raw.width
+                                val captureH = raw.height
+                                // CameraX records rotation as EXIF, not
+                                // in the pixels; we re-encode, so bake
+                                // it in now or the photo saves sideways.
+                                val upright = applyExifOrientation(
+                                    raw, cacheFile.absolutePath
+                                )
+                                if (upright !== raw) raw.recycle()
+                                // Crop BEFORE the look: only the pixels
+                                // that survive the frame get grain +
+                                // local contrast.
+                                val cropped = centerCrop(
+                                    upright, photoAspect, screenAspect
+                                )
+                                if (cropped !== upright) upright.recycle()
+                                val lookStart = System.nanoTime()
+                                val prepMs =
+                                    (lookStart - finalStart) / 1_000_000
+                                val processed = LookLab.apply(cropped, recipe)
+                                val lookMs =
+                                    (System.nanoTime() - lookStart) / 1_000_000
+                                val savedW = processed.width
+                                val savedH = processed.height
+                                overwriteGallery(context, savedUri, processed)
+                                processed.recycle()
+                                val finalMs =
+                                    (System.nanoTime() - finalStart) / 1_000_000
+                                val peakMb =
+                                    LookLab.peakNativeBytes / (1024 * 1024)
+                                val line =
+                                    "${captureW}x$captureH → ${savedW}x$savedH · " +
+                                        "ready ${readyMs}ms · final ${finalMs}ms · " +
+                                        "peak ${peakMb}MB"
+                                Log.d("Aperture", "final: $line")
+                                // Full stage split of the background leg:
+                                // prep = decode + EXIF rotate + crop,
+                                // save = JPEG encode + overwrite.
+                                Log.d(
+                                    "Aperture",
+                                    "stages: shutter $shutterMs · prep $prepMs · " +
+                                        "look $lookMs · " +
+                                        "save ${finalMs - prepMs - lookMs} · " +
+                                        "final $finalMs",
+                                )
+                                Handler(Looper.getMainLooper()).post {
+                                    onDiagnostics(line)
+                                }
+                            } catch (e: Exception) {
+                                Log.w("Aperture", "full-res finish failed: $e")
+                                Handler(Looper.getMainLooper()).post {
+                                    Toast.makeText(
+                                        context,
+                                        "Full-res finish failed (half-res saved)",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            } finally {
+                                cacheFile.delete()
+                            }
+                        } else {
+                            cacheFile.delete()
                         }
                     } catch (e: Exception) {
                         Handler(Looper.getMainLooper()).post {
@@ -1220,19 +1313,25 @@ private fun capturePhoto(
     )
 }
 
-// Center-crop a bitmap to the target aspect ratio (width/height).
-// Returns the SOURCE unchanged when it already matches (no alloc, no
-// copy) -- the common case for the default 4:3 sensor output.
-private fun centerCrop(source: Bitmap, aspect: Float): Bitmap {
+// Center-crop the saved photo to EXACTLY the region the viewfinder
+// frame marks (Option B honesty: frame lines = photo edges). The
+// preview is FILL_CENTER: the sensor is scaled to COVER the screen,
+// so its sides are cut before any band applies -- the crop must start
+// from that same visible width (sensorHeight x screenAspect), then the
+// band adds the top/bottom cut. photoAspect is PORTRAIT w/h (3/4 for
+// "4:3"). Returns the source unchanged when nothing is cut (no alloc).
+private fun centerCrop(
+    source: Bitmap,
+    photoAspect: Float,
+    screenAspect: Float,
+): Bitmap {
     val w = source.width
     val h = source.height
-    val current = w.toFloat() / h
-    if (kotlin.math.abs(current - aspect) < 0.01f) return source
-    val (cropW, cropH) = if (current > aspect) {
-        (h * aspect).toInt() to h
-    } else {
-        w to (w / aspect).toInt()
-    }
+    // The slice of the sensor the screen can actually show...
+    val cropW = minOf((h * screenAspect).roundToInt(), w)
+    // ...then the frame band's top/bottom cut on top of that.
+    val cropH = minOf((cropW / photoAspect).roundToInt(), h)
+    if (cropW >= w && cropH >= h) return source
     val x = (w - cropW) / 2
     val y = (h - cropH) / 2
     return Bitmap.createBitmap(source, x, y, cropW, cropH)
@@ -1280,4 +1379,23 @@ private fun saveToGallery(context: Context, bitmap: Bitmap, fileName: String): U
     values.put(MediaStore.MediaColumns.IS_PENDING, 0)
     context.contentResolver.update(uri, values, null, null)
     return uri
+}
+
+// PHASE 2 of capture: replace the quick save's bytes with the full-res
+// final, IN PLACE -- same MediaStore uri, so every surface already
+// pointing at it (flash, thumb, viewer, gallery) upgrades on its next
+// read with no state juggling. "wt" = write + TRUNCATE: the quick save
+// is smaller than the final, so without truncation stale trailing bytes
+// would corrupt the JPEG. SIZE is measured while compressing so the
+// column stays honest for anything that reads it.
+private fun overwriteGallery(context: Context, uri: Uri, bitmap: Bitmap) {
+    val buffer = ByteArrayOutputStream()
+    bitmap.compress(Bitmap.CompressFormat.JPEG, 95, buffer)
+    context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+        buffer.writeTo(out)
+    }
+    val values = ContentValues().apply {
+        put(MediaStore.MediaColumns.SIZE, buffer.size())
+    }
+    context.contentResolver.update(uri, values, null, null)
 }
