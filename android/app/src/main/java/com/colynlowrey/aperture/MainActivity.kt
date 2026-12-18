@@ -183,7 +183,7 @@ fun CameraSkeleton() {
     var isProcessing by remember { mutableStateOf(false) }
 
     // Quick toggles (status strip): grid = thirds guides over the
-    // viewfinder; timer = delayed shutter (cycles 0s -> 3s -> 10s);
+    // viewfinder; timer = delayed shutter (cycles 0s -> 3s -> 5s -> 10s);
     // aspect = center-crop applied to the SAVED photo (cycles
     // 4:3 -> 16:9 -> 1:1). All three affect real output, not decoration.
     var showGrid by remember { mutableStateOf(false) }
@@ -194,6 +194,15 @@ fun CameraSkeleton() {
 
     // Tap-to-focus feedback: a brief ring at the last tap point.
     var focusRing by remember { mutableStateOf<Offset?>(null) }
+
+    // Post-capture viewing (mockup-approved mix): flash = instant
+    // glance at the just-saved shot (auto-dismisses, tap to skip);
+    // thumb = persistent door by the shutter; viewer = opt-in review.
+    // shotViewed drives the thumb's "1" badge until it's been opened.
+    var lastShot by remember { mutableStateOf<Uri?>(null) }
+    var flashShot by remember { mutableStateOf<Uri?>(null) }
+    var viewerOpen by remember { mutableStateOf(false) }
+    var shotViewed by remember { mutableStateOf(true) }
 
     // The bound camera; focus/metering goes through its CameraControl.
     var camera by remember { mutableStateOf<Camera?>(null) }
@@ -332,6 +341,13 @@ fun CameraSkeleton() {
             aspectRatio,
             onFinished = { isProcessing = false },
             onDiagnostics = { diagnostics = it },
+            onSaved = { uri ->
+                if (uri != null) {
+                    lastShot = uri
+                    shotViewed = false
+                    flashShot = uri
+                }
+            },
         )
     }
 
@@ -472,7 +488,7 @@ fun CameraSkeleton() {
                 timer = timerSeconds,
                 onTimer = {
                     timerSeconds = when (timerSeconds) {
-                        0 -> 3; 3 -> 10; else -> 0
+                        0 -> 3; 3 -> 5; 5 -> 10; else -> 0
                     }
                 },
                 aspect = ASPECTS[aspectIndex],
@@ -634,6 +650,48 @@ fun CameraSkeleton() {
                     modifier = Modifier
                         .padding(top = 8.dp)
                         .height(24.dp),
+                )
+            }
+
+            // ---- Last-shot thumb: durable door into the viewer (the
+            // flash is the glance, this is review). Sits opposite the
+            // flip at shutter height; hidden until the first save so
+            // the clean first-run viewfinder stays clean. ----
+            lastShot?.let { uri ->
+                LastShotThumb(
+                    uri = uri,
+                    isNew = !shotViewed,
+                    onClick = { viewerOpen = true },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 20.dp, bottom = 69.dp),
+                )
+            }
+
+            // ---- Post-capture overlays, drawn last so they cover the
+            // HUD: viewer first, flash on top of everything. ----
+            if (viewerOpen) {
+                lastShot?.let { uri ->
+                    ShotViewer(
+                        initial = uri,
+                        onClose = {
+                            viewerOpen = false
+                            shotViewed = true
+                        },
+                        onShotsChanged = { list ->
+                            // Deletions can empty the folder or drop the
+                            // current last shot -- keep thumb honest.
+                            lastShot = list.firstOrNull()
+                            if (lastShot == null) shotViewed = true
+                        },
+                    )
+                }
+            }
+            flashShot?.let { uri ->
+                CaptureFlash(
+                    uri = uri,
+                    look = recipe.name,
+                    onDismiss = { flashShot = null },
                 )
             }
         }
@@ -1088,6 +1146,7 @@ private fun capturePhoto(
     aspect: Float,
     onFinished: () -> Unit,
     onDiagnostics: (String) -> Unit,
+    onSaved: (Uri?) -> Unit = {},
 ) {
     val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
     val cacheFile = File(context.cacheDir, "aperture_$timestamp.jpg")
@@ -1124,7 +1183,8 @@ private fun capturePhoto(
                         // ratio actually differs -- createBitmap can
                         // return the source unchanged).
                         val framed = centerCrop(processed, aspect)
-                        saveToGallery(context, framed, "APERTURE_$timestamp.jpg")
+                        val savedUri =
+                            saveToGallery(context, framed, "APERTURE_$timestamp.jpg")
                         if (framed !== processed) framed.recycle()
                         processed.recycle()
                         cacheFile.delete()
@@ -1135,6 +1195,7 @@ private fun capturePhoto(
                                 "total ${totalMs}ms · peak ${peakMb}MB"
                         Handler(Looper.getMainLooper()).post {
                             onDiagnostics(line)
+                            onSaved(savedUri)
                             Toast.makeText(
                                 context,
                                 "Saved with '${recipe.name}' look to Pictures/Aperture",
