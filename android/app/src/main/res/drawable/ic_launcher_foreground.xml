@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Iris HUD — compact tier (circle + hex opening + reticle dot, no
+     blades): the geometry chosen in logo-iris-hud.html section 4.
+     108dp canvas / 108 viewport is the adaptive-icon standard; the
+     mark spans ~64dp centered, inside the 66dp guaranteed safe zone
+     so every mask shape (circle, squircle, rounded-square) shows it
+     whole. Strokes are the mockup's compact tier (5.5/100vp) scaled
+     by 0.75 for the safe-zone fit. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- outer lens circle -->
+    <path
+        android:pathData="M24,54 a30,30 0 1,0 60,0 a30,30 0 1,0 -60,0"
+        android:strokeColor="#FFB340"
+        android:strokeWidth="4.1"
+        android:fillColor="@android:color/transparent" />
+
+    <!-- hexagonal aperture opening -->
+    <path
+        android:pathData="M66.75,54 L60.38,65.03 L47.63,65.03 L41.25,54 L47.63,42.98 L60.38,42.98 Z"
+        android:strokeColor="#FFB340"
+        android:strokeWidth="4.1"
+        android:strokeLineJoin="round"
+        android:fillColor="@android:color/transparent" />
+
+    <!-- reticle dot: the photo-center mark from the viewfinder -->
+    <path
+        android:pathData="M49.5,54 a4.5,4.5 0 1,0 9,0 a4.5,4.5 0 1,0 -9,0"
+        android:fillColor="#FFB340" />
+</vector>

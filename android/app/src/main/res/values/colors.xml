@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Adaptive-icon background: the near-black from the whole UI
+         system (#0E0902). Amber on it clears 10:1 contrast. -->
+    <color name="ic_launcher_background">#0E0902</color>
+</resources>
