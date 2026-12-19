@@ -15,6 +15,15 @@
         android:strokeWidth="4.1"
         android:fillColor="@android:color/transparent" />
 
+    <!-- blades at 55% white, mirroring the light-amber treatment of
+         the color icon (the themed layer tints from alpha anyway) -->
+    <path
+        android:pathData="M66.75,54L73.28,76.95M60.38,65.03L43.73,82.2M47.63,65.03L24.45,59.18M41.25,54L34.73,31.05M47.63,42.98L64.28,25.8M60.38,42.98L83.55,48.83"
+        android:strokeColor="#8CFFFFFF"
+        android:strokeWidth="3"
+        android:strokeLineCap="round"
+        android:fillColor="@android:color/transparent" />
+
     <path
         android:pathData="M66.75,54 L60.38,65.03 L47.63,65.03 L41.25,54 L47.63,42.98 L60.38,42.98 Z"
         android:strokeColor="#FFFFFF"
