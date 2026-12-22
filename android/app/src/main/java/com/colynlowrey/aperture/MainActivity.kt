@@ -741,7 +741,14 @@ fun CameraSkeleton() {
             // ---- HUD: transient zoom readout: exact ratio while
             // pinching, fades when the fingers stop. With no ladder
             // on screen (user call: functionality without chrome),
-            // this is the only place the zoom level surfaces. ----
+            // this is the only place the zoom level surfaces.
+            // bottom = 250dp: the mockup's 150px scaled to real
+            // units is ~222dp; the real bottom stack is taller than
+            // the mockup showed (72dp shutter + handle = 192dp
+            // collapsed, ~232dp with the looks tray expanded), and
+            // the handle draws AFTER this Text -- first build used
+            // raw 150dp, so the readout hid BEHIND the looks handle
+            // (user report 2026-12-21). 250 clears every state. ----
             if (zoomReadout) {
                 Text(
                     text = String.format(Locale.US, "%.1f×", zoomRatio),
@@ -750,7 +757,7 @@ fun CameraSkeleton() {
                     fontSize = 14.sp,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = 150.dp)
+                        .padding(bottom = 250.dp)
                         .background(HudGlass, RoundedCornerShape(6.dp))
                         .border(1.dp, HudAmberDim, RoundedCornerShape(6.dp))
                         .padding(horizontal = 12.dp, vertical = 4.dp),
