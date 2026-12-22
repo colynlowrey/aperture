@@ -16,6 +16,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
 import android.widget.Toast
@@ -40,7 +41,7 @@ import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -215,6 +216,11 @@ fun CameraSkeleton() {
     var useFront by remember { mutableStateOf(false) }
     var evIndex by remember { mutableStateOf(0) }
     var diagnostics by remember { mutableStateOf<String?>(null) }
+    // Zoom: our mirror of the camera's ZoomState, driving the right-
+    // edge ladder + the transient readout. The camera owns the truth;
+    // every zoom path (pinch / ladder / double-tap) updates this, and
+    // a lens rebind resets it (zoom is per-lens session state).
+    var zoomRatio by remember { mutableStateOf(1f) }
     val isDebugBuild =
         (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
 
@@ -317,12 +323,75 @@ fun CameraSkeleton() {
                     imageCapture
                 )
                 camera = bound
+                // Fresh session = fresh lens: zoom restarts at 1x and
+                // the ladder steps re-filter against the new range.
+                zoomRatio = 1f
                 evIndex = bound.cameraInfo.exposureState.exposureCompensationIndex
             } catch (e: Exception) {
                 if (useFront) useFront = false
                 Toast.makeText(context, "Camera failed: ${e.message}", Toast.LENGTH_LONG).show()
             }
         }, ContextCompat.getMainExecutor(context))
+    }
+
+    // ---- Zoom engine (slice: zoom controls, mockup Z1) ---- Every
+    // path funnels through applyZoom: pinch, ladder tap, double-tap.
+    // CameraX clamps against the lens's real ZoomState -- on the Pixel
+    // 8a back lens that's 0.5x (the PHYSICAL ultrawide) to 8x digital;
+    // zoom is applied to the capture stream too, so the honest crop
+    // math never changes: what you see at 2x is what saves at 2x.
+    val applyZoom: (Float) -> Unit = { target ->
+        val cam = camera
+        val zs = cam?.cameraInfo?.zoomState?.value
+        if (cam != null && zs != null) {
+            val clamped = target.coerceIn(zs.minZoomRatio, zs.maxZoomRatio)
+            cam.cameraControl.setZoomRatio(clamped)
+            zoomRatio = clamped
+            Log.d("Aperture", "zoom -> $clamped (${zs.minZoomRatio}..${zs.maxZoomRatio})")
+        }
+    }
+    // Double-tap: 1x <-> 2x, the common case (stock-camera muscle
+    // memory). A lens that can't reach 2x makes the toggle a no-op
+    // rather than a trap with no way back to 1x.
+    val toggleZoom = {
+        val zs = camera?.cameraInfo?.zoomState?.value
+        if (zs != null) {
+            when {
+                zs.zoomRatio > 1.4f -> applyZoom(1f)
+                zs.maxZoomRatio >= 1.8f -> applyZoom(2f)
+                else -> Unit
+            }
+        }
+    }
+    // Ladder steps: fixed presets filtered to what the BOUND lens
+    // supports (front camera has no 0.5x -- the list shrinks instead
+    // of lying). Re-keyed on camera/useFront; zoomState is populated
+    // eagerly at bind, null only before the first bind.
+    val zoomSteps = remember(camera, useFront) {
+        val zs = camera?.cameraInfo?.zoomState?.value
+        if (zs == null) {
+            emptyList()
+        } else {
+            listOf(0.5f, 1f, 2f)
+                .filter { it >= zs.minZoomRatio - 1e-3f && it <= zs.maxZoomRatio + 1e-3f }
+                .distinct()
+        }
+    }
+
+    // Transient zoom readout: pinch lands BETWEEN ladder steps (1.7x
+    // has no pill), so the exact ratio flashes for a beat after every
+    // change, then gets out of the way. Re-keying on zoomRatio makes
+    // each pinch frame restart the hide timer -- the chip stays up
+    // while fingers move, fades 1.4s after they stop.
+    var zoomReadout by remember { mutableStateOf(false) }
+    LaunchedEffect(zoomRatio) {
+        if (zoomRatio != 1f) {
+            zoomReadout = true
+            delay(1400)
+            zoomReadout = false
+        } else {
+            zoomReadout = false
+        }
     }
 
     // Aspect chips: the shape of the SAVED photo, as PORTRAIT
@@ -408,22 +477,89 @@ fun CameraSkeleton() {
 
             AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
 
-            // Tap anywhere on the preview to focus + meter there. The
-            // metering point factory maps view coords to sensor coords
-            // (handles the preview's crop/rotation for us). A real camera
-            // locks AF once and stays -- without this, photos go soft the
-            // moment you move.
+            // ---- Viewfinder gestures: ONE handler for tap /
+            // double-tap / pinch. They must arbitrate together -- a
+            // second finger must cancel a pending tap, and a clean
+            // single-finger release must still focus. (A stacked
+            // detectTapGestures + scale detector pair fights over
+            // consumption; one loop classifies the gesture itself.)
+            //   single finger, still, quick  -> focus + meter there
+            //   two fingers                 -> pinch zoom (clamped)
+            //   two quick taps              -> 1x <-> 2x toggle
+            //   moved past touch slop       -> neither (no panning:
+            //     the frame is the frame)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .pointerInput(Unit) {
-                        detectTapGestures { pos ->
-                            focusRing = pos
-                            val point = previewView.meteringPointFactory
-                                .createPoint(pos.x, pos.y)
-                            camera?.cameraControl?.startFocusAndMetering(
-                                FocusMeteringAction.Builder(point).build()
-                            )
+                        // Tap-pairing state: lives in this long-lived
+                        // gesture coroutine, across individual taps.
+                        var lastTapTime = 0L
+                        var lastTapPos = Offset.Zero
+                        while (true) {
+                            awaitPointerEventScope {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                val downPos = down.position
+                                var upPos = downPos
+                                var lastDist = 0f
+                                var pinchRatio: Float? = null
+                                var hadMulti = false
+                                var tooFar = false
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val pressed = event.changes.filter { it.pressed }
+                                    if (pressed.isEmpty()) break
+                                    if (pressed.size >= 2) {
+                                        hadMulti = true
+                                        val dist =
+                                            (pressed[0].position - pressed[1].position).getDistance()
+                                        if (lastDist > 0f && dist > 0f) {
+                                            // Per-frame scale factor.
+                                            // Seed from the mirror on
+                                            // the first frame, then
+                                            // track our own running
+                                            // value (ZoomState's
+                                            // LiveData lags a frame
+                                            // behind setZoomRatio).
+                                            val base = pinchRatio ?: zoomRatio
+                                            applyZoom(base * (dist / lastDist))
+                                            pinchRatio = zoomRatio
+                                        }
+                                        lastDist = dist
+                                        upPos = pressed[0].position
+                                    } else {
+                                        lastDist = 0f
+                                        upPos = pressed[0].position
+                                        if ((upPos - downPos).getDistance() >
+                                            viewConfiguration.touchSlop
+                                        ) {
+                                            tooFar = true
+                                        }
+                                    }
+                                }
+                                // All fingers up: classify a clean
+                                // single-finger release. Platform
+                                // constants: 300ms double-tap window,
+                                // 72px (~26dp) pairing distance.
+                                if (!hadMulti && !tooFar) {
+                                    val now = SystemClock.uptimeMillis()
+                                    if (now - lastTapTime < 300 &&
+                                        (upPos - lastTapPos).getDistance() < 72f
+                                    ) {
+                                        lastTapTime = 0L
+                                        toggleZoom()
+                                    } else {
+                                        lastTapTime = now
+                                        lastTapPos = upPos
+                                        focusRing = upPos
+                                        val point = previewView.meteringPointFactory
+                                            .createPoint(upPos.x, upPos.y)
+                                        camera?.cameraControl?.startFocusAndMetering(
+                                            FocusMeteringAction.Builder(point).build()
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
             )
@@ -605,6 +741,41 @@ fun CameraSkeleton() {
                             .padding(start = 14.dp),
                     )
                 }
+            }
+
+            // ---- HUD: zoom ladder (right edge) -- the lens-side
+            // mirror of the EV ladder: sensor knob left, lens knob
+            // right, symmetric panel. Tap a step to jump (0.5 = the
+            // physical ultrawide); hidden when the bound lens offers a
+            // single step (typical front camera) where it could only
+            // ever say "1". Pinch + double-tap work everywhere
+            // regardless. ----
+            if (zoomSteps.size >= 2) {
+                ZoomLadder(
+                    steps = zoomSteps,
+                    current = zoomRatio,
+                    onSelect = { applyZoom(it) },
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = 10.dp),
+                )
+            }
+
+            // ---- HUD: transient zoom readout (mockup Z1): exact
+            // ratio while pinching, fades when the fingers stop. ----
+            if (zoomReadout) {
+                Text(
+                    text = String.format(Locale.US, "%.1f×", zoomRatio),
+                    color = HudAmber,
+                    fontFamily = HudText,
+                    fontSize = 14.sp,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 150.dp)
+                        .background(HudGlass, RoundedCornerShape(6.dp))
+                        .border(1.dp, HudAmberDim, RoundedCornerShape(6.dp))
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                )
             }
 
             // ---- HUD: bottom controls. No scrim -- the panel lives at
@@ -1031,6 +1202,64 @@ fun EvLadder(
                 )
             }
         }
+    }
+}
+
+// Zoom ladder -- the lens-side knob, mirroring EvLadder on the RIGHT
+// edge (mockup Z1: sensor left, lens right). Rounded pills instead of
+// ticks: these are selectable steps, not a continuous scale -- tap to
+// jump; pinch anywhere else on the viewfinder for in-between ratios
+// (the transient readout carries those, no pill claims them). Steps
+// arrive pre-filtered to the bound lens, so the list never offers a
+// ratio the hardware can't reach. The PINCH hint teaches the gesture
+// the ladder can't express (pillar 3: teach, don't just do).
+@Composable
+fun ZoomLadder(
+    steps: List<Float>,
+    current: Float,
+    onSelect: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        for (step in steps) {
+            val active = kotlin.math.abs(current - step) < 0.05f
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (active) HudAmber else HudGlass)
+                    .border(
+                        1.dp,
+                        if (active) HudAmber else Color(0xFF3A322A),
+                        RoundedCornerShape(12.dp),
+                    )
+                    .clickable { onSelect(step) }
+                    .padding(horizontal = 7.dp, vertical = 3.dp),
+            ) {
+                Text(
+                    // 0.5 prints "0.5"; 1.0/2.0 print "1"/"2" (the
+                    // way every camera labels them).
+                    text = if (step == step.toInt().toFloat()) {
+                        step.toInt().toString()
+                    } else {
+                        step.toString()
+                    },
+                    color = if (active) Color(0xFF0E0902) else HudAmberDim,
+                    fontFamily = HudText,
+                    fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                    fontSize = 10.sp,
+                )
+            }
+        }
+        Text(
+            text = "PINCH",
+            color = HudAmber.copy(alpha = 0.4f),
+            fontFamily = HudText,
+            fontSize = 7.sp,
+        )
     }
 }
 
