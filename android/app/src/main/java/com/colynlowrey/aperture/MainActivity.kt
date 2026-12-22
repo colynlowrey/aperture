@@ -127,7 +127,8 @@ import kotlin.math.roundToInt
 //   * camera flip: front/back rebind -- a second sensor exercises a
 //     different rotation/EXIF path
 // Slices 1-4 (for the record):
-//   * LookRecipe: Recipe v1 (default/dusk/noir) ported from the Look Lab
+//   * LookRecipe: Recipe v1 (raw/house/ember/chrome, renamed 2026-12-21
+//     from default/dusk/noir) ported from the Look Lab
 //   * viewfinder filter: GPU ColorMatrix effect (API 31+) so the recipe
 //     is visible BEFORE you shoot -- tap chips to compare instantly
 //   * capture: raw JPEG -> LookLab.apply(full recipe) -> MediaStore
@@ -165,7 +166,7 @@ fun CameraSkeleton() {
     ) { granted -> hasPermission = granted }
 
     // Which recipe the viewfinder shows and the capture will use.
-    var recipe by remember { mutableStateOf(LookRecipe.DEFAULT) }
+    var recipe by remember { mutableStateOf(LookRecipe.HOUSE) }
 
     // Slice 3: mood text -> recipe. moodRecipe is kept so the user's own
     // chip can be tapped again later; the presets and the mood chip share

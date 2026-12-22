@@ -22,21 +22,30 @@ data class LookRecipe(
     val local: Float,    // local contrast (light snaps against dark)
 ) {
     companion object {
-        val OFF    = LookRecipe("off",    0.000f, 0.00f, 1.00f, 0.00f, 0.00f, 1.00f, 0.00f, 0.00f)
-        val DEFAULT = LookRecipe("default", 0.010f, 0.06f, 1.06f, 0.08f, 0.00f, 1.08f, 0.25f, 0.25f)
-        // Dusk v2 (user feedback: "the difference between dusk and default
-        // is minimal"). The old dusk differed from default only by three
-        // timid tone nudges -- same warmth, same saturation, identical in
-        // the viewfinder. Dusk now owns an evening identity: amber low
-        // light (warmth 0.08 -> 0.16), dead-eved shadows (lift 0.06 ->
-        // 0.02), punchier contrast, slightly muted color, heavier grain.
-        // Every matrix-visible knob moves, so the preview shows it too.
-        val DUSK   = LookRecipe("dusk",    0.030f, 0.02f, 1.12f, 0.16f, 0.00f, 1.00f, 0.40f, 0.35f)
-        // Noir stays neutral-deep (its identity is tone, not color) so it
-        // reads clearly against dusk's amber cast.
-        val NOIR   = LookRecipe("noir",    0.035f, 0.00f, 1.10f, 0.08f, 0.00f, 1.08f, 0.25f, 0.40f)
+        // Preset renames (2026-12-21 filter review): off -> raw,
+        // default -> house, dusk -> ember, noir -> chrome + truly
+        // mono (saturation 0 -- "noir" promised black-and-white cinema
+        // and shipped full color; chrome = polished metal, no color
+        // implied). Names only surface on chips/handle/save toast and
+        // are deliberately NOT mood-matched (see MoodMapper).
+        val RAW    = LookRecipe("raw",     0.000f, 0.00f, 1.00f, 0.00f, 0.00f, 1.00f, 0.00f, 0.00f)
+        val HOUSE  = LookRecipe("house",   0.010f, 0.06f, 1.06f, 0.08f, 0.00f, 1.08f, 0.25f, 0.25f)
+        // Ember v2 (was "dusk"): user feedback "the difference between
+        // dusk and default is minimal" -- the old version differed by
+        // three timid tone nudges. Ember now owns an evening identity:
+        // amber low light (warmth 0.08 -> 0.16), dead-eved shadows
+        // (lift 0.06 -> 0.02), punchier contrast, slightly muted
+        // color, heavier grain. Every matrix-visible knob moves, so
+        // the preview shows it too.
+        val EMBER  = LookRecipe("ember",   0.030f, 0.02f, 1.12f, 0.16f, 0.00f, 1.00f, 0.40f, 0.35f)
+        // Chrome (was "noir"): the mono look. Deep crush, no lift,
+        // highest local contrast -- and saturation 0, warmth 0, so
+        // luminance is computed from untinted channels (an honest
+        // black-and-white, not a tinted gray). Stays neutral-deep so
+        // it reads clearly against ember's amber cast.
+        val CHROME = LookRecipe("chrome",  0.035f, 0.00f, 1.10f, 0.00f, 0.00f, 0.00f, 0.25f, 0.40f)
 
-        val ALL = listOf(OFF, DEFAULT, DUSK, NOIR)
+        val ALL = listOf(RAW, HOUSE, EMBER, CHROME)
     }
 }
 

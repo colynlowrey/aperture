@@ -85,7 +85,7 @@ object MoodMapper {
         // Scene words rebuild from the honest default; corrections ride
         // on top of that base -- or on the current look if no scene
         // fired. (Scene base first, then corrections: agreed contract.)
-        var r = if (scenes.isNotEmpty()) LookRecipe.DEFAULT else current
+        var r = if (scenes.isNotEmpty()) LookRecipe.HOUSE else current
         val matched = mutableListOf<String>()
         scenes.forEach { matched += it.cue; r = it.bend(r) }
         corrections.forEach { matched += it.cue; r = it.bend(r) }

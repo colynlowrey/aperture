@@ -13,7 +13,7 @@ import org.junit.Test
 // before the device ever sees it.
 class MoodMapperTest {
 
-    private fun map(text: String, current: LookRecipe = LookRecipe.DEFAULT) =
+    private fun map(text: String, current: LookRecipe = LookRecipe.HOUSE) =
         MoodMapper.map(text, current)
 
     // ------------------------------------------------------------------
@@ -175,7 +175,7 @@ class MoodMapperTest {
         // must not touch the look, so the phrase moved to genuinely
         // unknown words. ("purple monkey" now applies the purple
         // scene; see the tint block below.)
-        val current = LookRecipe.DUSK
+        val current = LookRecipe.EMBER
         val r = map("zebra monkey", current)
         assertTrue(r.matched.isEmpty())
         assertSame(current, r.recipe)

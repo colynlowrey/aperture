@@ -47,11 +47,11 @@ mood-to-settings decisions:
 
 | Preset | Personality |
 |---|---|
-| `default` | People & scenes — shadows stay alive |
-| `dusk` | Night scenes — deep blacks, light sources pop, scene still breathes |
-| `noir` | Light source as hero — maximal contrast |
+| `house` | People & scenes — shadows stay alive (the base recipe; was `default`) |
+| `ember` | Night scenes — deep blacks, amber light, heavier grain (was `dusk`) |
+| `chrome` | True black & white — light source as hero, maximal contrast (was `noir`, now actually mono) |
 
-Usage: `python process.py samples\photo.jpg --preset dusk`
+Usage: `python process.py samples\photo.jpg --preset ember`
 
 Every stage is commented in `process.py` with a TEACHING NOTE explaining
 the *why* behind it.

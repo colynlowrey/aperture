@@ -30,7 +30,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageFilter
 
-# Default recipe (Aperture's look). Tune these, then we freeze them.
+# Default recipe (Aperture's "house" look; chip name "house" since the
+# 2026-12-21 filter review -- was "default"). Tune these, then we freeze them.
 DEFAULTS = {
     "blacks": 0.01,      # shadow floor crush: how deep the blacks go
     "lift": 0.06,        # shadow lift: recover detail in dark areas
@@ -44,18 +45,23 @@ DEFAULTS = {
 
 # Named recipes. Different scenes want different looks -- these presets are
 # the ancestor of the agent's "mood -> settings" decisions in the app.
+# Renamed 2026-12-21 (filter review): noir -> chrome, dusk -> ember.
 PRESETS = {
-    # "noir": the light source is the hero. Deep blacks, no shadow lift,
-    # extra local contrast so the glow gradient snaps against the dark.
-    "noir": {
+    # "chrome": the mono look (was "noir" -- film noir promised black and
+    # white and shipped full color; chrome = polished metal, no color
+    # implied). The light source is the hero: deep blacks, no shadow
+    # lift, extra local contrast so the glow gradient snaps against the
+    # dark. Warmth 0 and saturation 0 so luminance comes from untinted
+    # channels -- an honest B&W, not a tinted gray.
+    "chrome": {
         "blacks": 0.035, "lift": 0.0, "contrast": 1.10, "local": 0.40,
-        "warmth": 0.08, "saturation": 1.08, "grain": 0.25, "sharpen": 0.0,
+        "warmth": 0.0, "saturation": 0.0, "grain": 0.25, "sharpen": 0.0,
     },
-    # "dusk": evening identity, not a timid midpoint. User feedback showed
-    # the old dusk (warmth 0.08, sat 1.08 -- identical to default) was
-    # invisible next to default. Dusk now owns amber low light, dead-eved
-    # shadows, punchier contrast, muted color, heavier grain.
-    "dusk": {
+    # "ember" (was "dusk"): evening identity, not a timid midpoint. User
+    # feedback showed the old dusk (warmth 0.08, sat 1.08 -- identical to
+    # default) was invisible next to default. Ember owns amber low light,
+    # dead-eved shadows, punchier contrast, muted color, heavier grain.
+    "ember": {
         "blacks": 0.03, "lift": 0.02, "contrast": 1.12, "local": 0.35,
         "warmth": 0.16, "saturation": 1.00, "grain": 0.40, "sharpen": 0.0,
     },
@@ -267,7 +273,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Aperture Look Lab")
     parser.add_argument("input", help="photo file or directory (e.g. samples)")
     parser.add_argument("--preset", choices=sorted(PRESETS), default=None,
-                        help="named recipe (e.g. noir); explicit flags still win")
+                        help="named recipe (e.g. chrome); explicit flags still win")
     for key in DEFAULTS:
         parser.add_argument(f"--{key}", type=float, default=None)
     parser.add_argument("--out-dir", default="out")
