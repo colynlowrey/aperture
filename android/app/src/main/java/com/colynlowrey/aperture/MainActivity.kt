@@ -216,10 +216,10 @@ fun CameraSkeleton() {
     var useFront by remember { mutableStateOf(false) }
     var evIndex by remember { mutableStateOf(0) }
     var diagnostics by remember { mutableStateOf<String?>(null) }
-    // Zoom: our mirror of the camera's ZoomState, driving the right-
-    // edge ladder + the transient readout. The camera owns the truth;
-    // every zoom path (pinch / ladder / double-tap) updates this, and
-    // a lens rebind resets it (zoom is per-lens session state).
+    // Zoom: our mirror of the camera's ZoomState, driving the
+    // transient readout. The camera owns the truth; every zoom path
+    // (pinch / double-tap) updates this, and a lens rebind resets it
+    // (zoom is per-lens session state).
     var zoomRatio by remember { mutableStateOf(1f) }
     val isDebugBuild =
         (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
@@ -323,8 +323,8 @@ fun CameraSkeleton() {
                     imageCapture
                 )
                 camera = bound
-                // Fresh session = fresh lens: zoom restarts at 1x and
-                // the ladder steps re-filter against the new range.
+                // Fresh session = fresh lens: zoom restarts at 1x
+                // (zoom is per-lens session state).
                 zoomRatio = 1f
                 evIndex = bound.cameraInfo.exposureState.exposureCompensationIndex
             } catch (e: Exception) {
@@ -334,12 +334,14 @@ fun CameraSkeleton() {
         }, ContextCompat.getMainExecutor(context))
     }
 
-    // ---- Zoom engine (slice: zoom controls, mockup Z1) ---- Every
-    // path funnels through applyZoom: pinch, ladder tap, double-tap.
-    // CameraX clamps against the lens's real ZoomState -- on the Pixel
-    // 8a back lens that's 0.5x (the PHYSICAL ultrawide) to 8x digital;
-    // zoom is applied to the capture stream too, so the honest crop
-    // math never changes: what you see at 2x is what saves at 2x.
+    // ---- Zoom engine (slice: zoom controls) ---- Every path funnels
+    // through applyZoom: pinch, double-tap. CameraX clamps against the
+    // lens's real ZoomState -- the Pixel's back logical camera reports
+    // [0.5304938, 8.0] (the ultrawide floor is 0.53, NOT 0.5: a fixed
+    // "0.5" pill would have lied, which is partly why the ladder is
+    // gone -- see 2026-12-21 follow-up). Zoom applies to the capture
+    // stream too, so the honest crop math never changes: what you see
+    // at 2x is what saves at 2x.
     val applyZoom: (Float) -> Unit = { target ->
         val cam = camera
         val zs = cam?.cameraInfo?.zoomState?.value
@@ -363,22 +365,15 @@ fun CameraSkeleton() {
             }
         }
     }
-    // Ladder steps: fixed presets filtered to what the BOUND lens
-    // supports (front camera has no 0.5x -- the list shrinks instead
-    // of lying). Re-keyed on camera/useFront; zoomState is populated
-    // eagerly at bind, null only before the first bind.
-    val zoomSteps = remember(camera, useFront) {
-        val zs = camera?.cameraInfo?.zoomState?.value
-        if (zs == null) {
-            emptyList()
-        } else {
-            listOf(0.5f, 1f, 2f)
-                .filter { it >= zs.minZoomRatio - 1e-3f && it <= zs.maxZoomRatio + 1e-3f }
-                .distinct()
-        }
-    }
+    // Ladder steps were here (0.5/1/2 pills, pre-filtered to the
+    // bound lens). Removed 2026-12-21 by user request: "just the
+    // functionality" -- pinch + double-tap stay, the on-screen pills
+    // and PINCH hint go. Side benefit: the filter had silently
+    // dropped the 0.5 pill anyway, because the HAL's real floor is
+    // 0.5304938 and 0.5 didn't fit the range. Pinch clamps to the
+    // true min, so the ultrawide is still one pinch-out away.
 
-    // Transient zoom readout: pinch lands BETWEEN ladder steps (1.7x
+    // Transient zoom readout: pinch lands anywhere on the range (no
     // has no pill), so the exact ratio flashes for a beat after every
     // change, then gets out of the way. Re-keying on zoomRatio makes
     // each pinch frame restart the hide timer -- the chip stays up
@@ -743,26 +738,10 @@ fun CameraSkeleton() {
                 }
             }
 
-            // ---- HUD: zoom ladder (right edge) -- the lens-side
-            // mirror of the EV ladder: sensor knob left, lens knob
-            // right, symmetric panel. Tap a step to jump (0.5 = the
-            // physical ultrawide); hidden when the bound lens offers a
-            // single step (typical front camera) where it could only
-            // ever say "1". Pinch + double-tap work everywhere
-            // regardless. ----
-            if (zoomSteps.size >= 2) {
-                ZoomLadder(
-                    steps = zoomSteps,
-                    current = zoomRatio,
-                    onSelect = { applyZoom(it) },
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .padding(end = 10.dp),
-                )
-            }
-
-            // ---- HUD: transient zoom readout (mockup Z1): exact
-            // ratio while pinching, fades when the fingers stop. ----
+            // ---- HUD: transient zoom readout: exact ratio while
+            // pinching, fades when the fingers stop. With no ladder
+            // on screen (user call: functionality without chrome),
+            // this is the only place the zoom level surfaces. ----
             if (zoomReadout) {
                 Text(
                     text = String.format(Locale.US, "%.1f×", zoomRatio),
@@ -1202,64 +1181,6 @@ fun EvLadder(
                 )
             }
         }
-    }
-}
-
-// Zoom ladder -- the lens-side knob, mirroring EvLadder on the RIGHT
-// edge (mockup Z1: sensor left, lens right). Rounded pills instead of
-// ticks: these are selectable steps, not a continuous scale -- tap to
-// jump; pinch anywhere else on the viewfinder for in-between ratios
-// (the transient readout carries those, no pill claims them). Steps
-// arrive pre-filtered to the bound lens, so the list never offers a
-// ratio the hardware can't reach. The PINCH hint teaches the gesture
-// the ladder can't express (pillar 3: teach, don't just do).
-@Composable
-fun ZoomLadder(
-    steps: List<Float>,
-    current: Float,
-    onSelect: (Float) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier = modifier,
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        for (step in steps) {
-            val active = kotlin.math.abs(current - step) < 0.05f
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(if (active) HudAmber else HudGlass)
-                    .border(
-                        1.dp,
-                        if (active) HudAmber else Color(0xFF3A322A),
-                        RoundedCornerShape(12.dp),
-                    )
-                    .clickable { onSelect(step) }
-                    .padding(horizontal = 7.dp, vertical = 3.dp),
-            ) {
-                Text(
-                    // 0.5 prints "0.5"; 1.0/2.0 print "1"/"2" (the
-                    // way every camera labels them).
-                    text = if (step == step.toInt().toFloat()) {
-                        step.toInt().toString()
-                    } else {
-                        step.toString()
-                    },
-                    color = if (active) Color(0xFF0E0902) else HudAmberDim,
-                    fontFamily = HudText,
-                    fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-                    fontSize = 10.sp,
-                )
-            }
-        }
-        Text(
-            text = "PINCH",
-            color = HudAmber.copy(alpha = 0.4f),
-            fontFamily = HudText,
-            fontSize = 7.sp,
-        )
     }
 }
 
