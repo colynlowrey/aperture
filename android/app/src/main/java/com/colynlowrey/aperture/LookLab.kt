@@ -14,7 +14,7 @@ import java.util.concurrent.Future
 // captured photo runs the FULL recipe on the CPU, stage order matching
 // Python exactly:
 //
-//   crush -> contrast -> lift -> [matrix: warmth+sat inside canvas draw]
+//   crush -> contrast -> lift -> [matrix: warmth+tint+sat inside canvas draw]
 //   -> local contrast -> grain -> sharpen (0, always off by default)
 //
 // This is the "what you see is what you save" promise, plus the two

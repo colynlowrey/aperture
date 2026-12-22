@@ -100,6 +100,7 @@ object MoodMapper {
             lift = r.lift.coerceIn(0f, 0.15f),
             contrast = r.contrast.coerceIn(0.85f, 1.35f),
             warmth = r.warmth.coerceIn(-0.15f, 0.25f),
+            tint = r.tint.coerceIn(-0.15f, 0.15f),
             saturation = r.saturation.coerceIn(0f, 1.6f),
             grain = r.grain.coerceIn(0f, 1f),
             local = r.local.coerceIn(0f, 0.6f),
@@ -140,6 +141,29 @@ object MoodMapper {
             listOf("cold", "cool", "blue", "winter", "icy", "moonlight", "steel", "clinical"),
             "cool tones",
         ) { r -> r.copy(warmth = (r.warmth - 0.10f).coerceAtLeast(-0.15f)) },
+        // ---- Tint scenes (2026-12-21 tint knob): bare color words are
+        // LOOKS, same contract as bare "blue" above (scene, fresh from
+        // DEFAULT). Directional phrases ("more green") never reach
+        // here -- corrections match first and blank their span. Purple
+        // also eases warmth down so the magenta reads violet instead
+        // of pink. ----
+        Scene(
+            listOf("green", "emerald", "foliage", "grass"),
+            "green tint",
+        ) { r -> r.copy(tint = (r.tint - 0.10f).coerceAtLeast(-0.15f)) },
+        Scene(
+            listOf("purple", "violet", "lavender", "plum"),
+            "purple tint",
+        ) { r ->
+            r.copy(
+                tint = (r.tint + 0.10f).coerceAtMost(0.15f),
+                warmth = (r.warmth - 0.10f).coerceAtLeast(-0.15f),
+            )
+        },
+        Scene(
+            listOf("pink", "magenta", "rose", "blush"),
+            "pink tint",
+        ) { r -> r.copy(tint = (r.tint + 0.10f).coerceAtMost(0.15f)) },
         Scene(
             listOf(
                 "dusk", "evening", "night", "moody", "dramatic", "noir",
@@ -325,6 +349,35 @@ object MoodMapper {
             ),
             "warmth down",
         ) { r -> r.copy(warmth = (r.warmth - 0.04f).coerceAtLeast(-0.15f)) },
+        // ---- Tint corrections (2026-12-21): the second color dial.
+        // Directional keys ONLY, same rule as the warmth hues. The
+        // substring trap: a bare "green" key here would match INSIDE
+        // "less green" (wrong direction, claimed before the row below
+        // runs) and would also swallow the bare-color scene intent —
+        // corrections match first, so "green" as a scene needs no
+        // correction key. Green direction = tint DOWN (negative rail
+        // is green). ----
+        Correction(
+            listOf(
+                "more green", "greener",
+                // Removing magenta-side color = same direction as
+                // adding green ("kill the pink" rewrites to "less
+                // pink" through the normal rewrite/filler layer).
+                "less magenta", "less purple", "less pink",
+                "too purple", "too pink", "too magenta",
+            ),
+            "tint green",
+        ) { r -> r.copy(tint = (r.tint - 0.04f).coerceAtLeast(-0.15f)) },
+        Correction(
+            listOf(
+                "less green", "too green", "duller green",
+                // Adding magenta-side color: purple, pink, magenta all
+                // ride the same rail (magenta = R+B up, G down).
+                "more purple", "more pink", "more magenta",
+                "pinker", "purpler",
+            ),
+            "tint magenta",
+        ) { r -> r.copy(tint = (r.tint + 0.04f).coerceAtMost(0.15f)) },
         Correction(
             listOf("remove the grain", "too much grain", "less grain", "too grainy", "no grain"),
             "grain down",

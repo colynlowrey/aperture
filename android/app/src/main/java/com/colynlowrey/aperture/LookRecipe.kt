@@ -12,13 +12,18 @@ data class LookRecipe(
     val lift: Float,     // shadow recovery (keep dark content alive)
     val contrast: Float, // expansion around mid gray (pop)
     val warmth: Float,   // red up / blue down (warm hues)
+    val tint: Float,     // green <-> magenta axis (Lightroom "tint"):
+                         // negative = greener, positive = magenta/purple.
+                         // The SECOND color dial: warmth alone can't
+                         // reach green or purple (they're perpendicular
+                         // to the warm-cool line).
     val saturation: Float,
     val grain: Float,    // film grain amount (post-capture only)
     val local: Float,    // local contrast (light snaps against dark)
 ) {
     companion object {
-        val OFF    = LookRecipe("off",    0.000f, 0.00f, 1.00f, 0.00f, 1.00f, 0.00f, 0.00f)
-        val DEFAULT = LookRecipe("default", 0.010f, 0.06f, 1.06f, 0.08f, 1.08f, 0.25f, 0.25f)
+        val OFF    = LookRecipe("off",    0.000f, 0.00f, 1.00f, 0.00f, 0.00f, 1.00f, 0.00f, 0.00f)
+        val DEFAULT = LookRecipe("default", 0.010f, 0.06f, 1.06f, 0.08f, 0.00f, 1.08f, 0.25f, 0.25f)
         // Dusk v2 (user feedback: "the difference between dusk and default
         // is minimal"). The old dusk differed from default only by three
         // timid tone nudges -- same warmth, same saturation, identical in
@@ -26,10 +31,10 @@ data class LookRecipe(
         // light (warmth 0.08 -> 0.16), dead-eved shadows (lift 0.06 ->
         // 0.02), punchier contrast, slightly muted color, heavier grain.
         // Every matrix-visible knob moves, so the preview shows it too.
-        val DUSK   = LookRecipe("dusk",    0.030f, 0.02f, 1.12f, 0.16f, 1.00f, 0.40f, 0.35f)
+        val DUSK   = LookRecipe("dusk",    0.030f, 0.02f, 1.12f, 0.16f, 0.00f, 1.00f, 0.40f, 0.35f)
         // Noir stays neutral-deep (its identity is tone, not color) so it
         // reads clearly against dusk's amber cast.
-        val NOIR   = LookRecipe("noir",    0.035f, 0.00f, 1.10f, 0.08f, 1.08f, 0.25f, 0.40f)
+        val NOIR   = LookRecipe("noir",    0.035f, 0.00f, 1.10f, 0.08f, 0.00f, 1.08f, 0.25f, 0.40f)
 
         val ALL = listOf(OFF, DEFAULT, DUSK, NOIR)
     }
@@ -49,7 +54,10 @@ data class LookRecipe(
  *      midtones lift ~L/2 instead of ~L/4 -- a preview-close approximation.
  *      The captured photo runs the EXACT lab formula.
  *   4. warmth:  R *= (1+w), B *= (1-w)               -> diagonal
- *   5. saturation: lerp toward luminance             -> standard sat matrix
+ *   5. tint:     R,B *= (1+t), G *= (1-t)            -> diagonal
+ *      (t > 0 = magenta, t < 0 = green -- the second color dial,
+ *      perpendicular to warmth; diagonal so true blacks stay black)
+ *   6. saturation: lerp toward luminance             -> standard sat matrix
  *
  * Not expressible in a matrix (so absent from the live view, present in
  * the capture): grain and local contrast. The viewfinder is an honest
@@ -91,12 +99,27 @@ fun LookRecipe.toColorMatrix(): ColorMatrix {
         )
     )
 
+    // Tint: the green <-> magenta dial (Lightroom convention: positive
+    // = magenta). Diagonal like warmth, so a zero input stays zero --
+    // blacks never get an offset lift (pillar: true blacks). Magenta
+    // lifts R+B and eats G; green does the mirror image.
+    val t = tint
+    val tintMatrix = ColorMatrix(
+        floatArrayOf(
+            1 + t, 0f, 0f, 0f, 0f,
+            0f, 1 - t, 0f, 0f, 0f,
+            0f, 0f, 1 + t, 0f, 0f,
+            0f, 0f, 0f, 1f, 0f,
+        )
+    )
+
     val satMatrix = ColorMatrix().apply { setSaturation(saturation) }
 
     // postConcat(A, B) computes A*B -- right operand applies first.
     return ColorMatrix(tone.array).apply {
         postConcat(liftMatrix)
         postConcat(warmMatrix)
+        postConcat(tintMatrix)
         postConcat(satMatrix)
     }
 }

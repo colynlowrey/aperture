@@ -169,9 +169,14 @@ class MoodMapperTest {
     }
 
     @Test
-    fun `purple monkey keeps the current look`() {
+    fun `zebra monkey keeps the current look`() {
+        // Was "purple monkey" until the tint knob (2026-12-21) made
+        // bare "purple" a recognized scene -- an unknown INPUT still
+        // must not touch the look, so the phrase moved to genuinely
+        // unknown words. ("purple monkey" now applies the purple
+        // scene; see the tint block below.)
         val current = LookRecipe.DUSK
-        val r = map("purple monkey", current)
+        val r = map("zebra monkey", current)
         assertTrue(r.matched.isEmpty())
         assertSame(current, r.recipe)
     }
@@ -276,15 +281,103 @@ class MoodMapperTest {
     }
 
     // ------------------------------------------------------------------
-    // Honest gaps: no green/magenta knob exists in LookRecipe, so these
-    // must NOT be guessed (rule 7: never guess wildly).
+    // Tint knob (2026-12-21): the second color dial, green <-> magenta
+    // (negative rail = green, positive = magenta -- Lightroom's tint
+    // convention). The old honest-gap test lived here and asserted the
+    // OPPOSITE; the knob exists now, so green/purple/pink must route
+    // through it instead of staying unrecognized.
 
     @Test
-    fun `green and purple stay unrecognized until a tint knob exists`() {
-        for (phrase in listOf("more green", "less green", "greener", "purple", "pink")) {
+    fun `more green nudges tint toward green`() {
+        val r = map("more green")
+        assertEquals(listOf("tint green"), r.matched)
+        assertTrue(!r.fromScene)
+        assertEquals(-0.04f, r.recipe.tint, 0.001f)
+    }
+
+    @Test
+    fun `less green pushes tint to the magenta side`() {
+        val r = map("less green")
+        assertEquals(listOf("tint magenta"), r.matched)
+        assertEquals(0.04f, r.recipe.tint, 0.001f)
+    }
+
+    @Test
+    fun `magenta-side phrases ride the same rail`() {
+        for (phrase in listOf(
+            "more purple", "more pink", "more magenta", "pinker", "purpler",
+        )) {
             val r = map(phrase)
-            assertTrue("$phrase should be unrecognized", r.matched.isEmpty())
-            assertSame("$phrase must keep the current look", LookRecipe.DEFAULT, r.recipe)
+            assertEquals("$phrase -> cues", listOf("tint magenta"), r.matched)
+            assertEquals("$phrase -> tint", 0.04f, r.recipe.tint, 0.001f)
         }
+        for (phrase in listOf(
+            "less pink", "less purple", "too purple", "too pink",
+            "greener", "less magenta",
+        )) {
+            val r = map(phrase)
+            assertEquals("$phrase -> cues", listOf("tint green"), r.matched)
+            assertEquals("$phrase -> tint", -0.04f, r.recipe.tint, 0.001f)
+        }
+    }
+
+    @Test
+    fun `bare green is a scene like bare blue`() {
+        val r = map("green")
+        assertTrue(r.fromScene)
+        assertEquals(listOf("green tint"), r.matched)
+        assertEquals(-0.10f, r.recipe.tint, 0.001f)
+    }
+
+    @Test
+    fun `purple scene reads violet not pink`() {
+        // The purple scene eases warmth down along with tint up, so
+        // magenta + a cooler cast = violet instead of bubblegum.
+        val r = map("purple")
+        assertTrue(r.fromScene)
+        assertEquals(listOf("purple tint"), r.matched)
+        assertEquals(0.10f, r.recipe.tint, 0.001f)
+        assertEquals(-0.02f, r.recipe.warmth, 0.001f)
+    }
+
+    @Test
+    fun `pink scene tints magenta without touching warmth`() {
+        val r = map("pink")
+        assertTrue(r.fromScene)
+        assertEquals(listOf("pink tint"), r.matched)
+        assertEquals(0.10f, r.recipe.tint, 0.001f)
+        assertEquals(0.08f, r.recipe.warmth, 0.001f)
+    }
+
+    @Test
+    fun `green scene survives a correction in the same sentence`() {
+        // The distribution layer must NOT treat "green" as a topic --
+        // "green and less grain" would otherwise become "less green
+        // and less grain" and flip the scene into a correction.
+        val r = map("green and less grain")
+        assertTrue(r.fromScene)
+        assertTrue(r.matched.contains("green tint"))
+        assertTrue(r.matched.contains("grain down"))
+        assertEquals(-0.10f, r.recipe.tint, 0.001f)
+        assertEquals(0.10f, r.recipe.grain, 0.001f)
+    }
+
+    @Test
+    fun `tint clamps at both rails`() {
+        var r = map("more green")
+        repeat(6) { r = map("more green", r.recipe) }
+        assertEquals(-0.15f, r.recipe.tint, 0.001f)
+        var m = map("more pink")
+        repeat(6) { m = map("more pink", m.recipe) }
+        assertEquals(0.15f, m.recipe.tint, 0.001f)
+    }
+
+    @Test
+    fun `purple monkey now applies the purple scene`() {
+        // Documented behavior change: "purple" became a recognized
+        // scene word, so this phrase is no longer unknown input.
+        val r = map("purple monkey")
+        assertTrue(r.fromScene)
+        assertTrue(r.matched.contains("purple tint"))
     }
 }
